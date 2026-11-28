@@ -301,6 +301,25 @@ fn containing_text_walks_the_folder_and_needs_one() {
     assert_eq!(names(id), ["a.txt"]);
     let id = t.svc.search_start(req("", "milk", true)).unwrap();
     assert_eq!(names(id), ["b.md"]);
+    // NOT containing: the files without the text (folders never count).
+    let id = t
+        .svc
+        .search_start(SearchReq {
+            not_containing: true,
+            ..req("", "milk", false)
+        })
+        .unwrap();
+    assert_eq!(names(id), ["c.txt"]);
+    // Whole words: "milk" in "buy MILK today" and "milk", not in "milky".
+    fs::write(dir.join("d.txt"), b"milky way").unwrap();
+    let id = t
+        .svc
+        .search_start(SearchReq {
+            whole_words: true,
+            ..req("", "milk", false)
+        })
+        .unwrap();
+    assert_eq!(names(id), ["a.txt", "b.md"]);
     // Everywhere (no folder) is refused with a reason.
     let err = t
         .svc

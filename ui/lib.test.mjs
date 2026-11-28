@@ -1784,8 +1784,11 @@ test("searchRequest", () => {
   assert.deepEqual(lib.searchRequest({ query: "a", scope: "folder", location: "/x/y", archives: false }), { query: "a", under: "/x/y", archives: false, limit: 1000 });
   // Containing text: the current folder even with Everywhere, a name is optional, no archives.
   assert.deepEqual(lib.searchRequest({ query: " ", scope: "everywhere", location: "/x", archives: true, text: "TODO", caseSensitive: true }), {
-    query: "", under: "/x", archives: false, limit: 1000, text: "TODO", caseSensitive: true,
+    query: "", under: "/x", archives: false, limit: 1000, text: "TODO", caseSensitive: true, wholeWords: false, utf16: false, notContaining: false,
   });
+  const opts = lib.searchRequest({ query: "", scope: "folder", location: "/x", archives: false, text: "a", wholeWords: true, utf16: true, notContaining: true });
+  assert.deepEqual([opts.wholeWords, opts.utf16, opts.notContaining], [true, true, true]);
+  assert.equal(lib.searchLabel("*.md", "TODO", true), '*.md not containing "TODO"');
   assert.equal(lib.searchRequest({ query: "*.md", scope: "folder", location: null, archives: false, text: "x" }).under, null);
   assert.equal(lib.searchLabel(" notes ", ""), "notes");
   assert.equal(lib.searchLabel("", "TODO"), 'containing "TODO"');
@@ -2651,4 +2654,25 @@ test("caretMove: Home/End, Cmd+arrows and Option+arrows in a text field (Mac)", 
   assert.deepEqual(lib.caretMove(v, { start: 7, end: 12, backward: false }, "ArrowRight", { alt: true }), at(15));
   assert.equal(lib.caretMove(v, at(3), "ArrowLeft"), null);
   assert.equal(lib.caretMove(v, at(3), "a", { alt: true }), null);
+});
+
+test("formatBytes and statsRows (Help → Statistics)", () => {
+  assert.equal(lib.formatBytes(512), "512 B");
+  assert.equal(lib.formatBytes(1536), "1.5 KB");
+  assert.equal(lib.formatBytes(426.3 * 1024 * 1024), "426.3 MB");
+  assert.equal(lib.formatBytes(undefined), "0 B");
+  const a = { procs: [{ label: "fxfm", pid: 1, memory: 100, cpuNs: 1e9 }, { label: "GPU", pid: 2, memory: 50, cpuNs: 0 }] };
+  const b = { procs: [{ label: "fxfm", pid: 1, memory: 120, cpuNs: 1.5e9 }, { label: "GPU", pid: 2, memory: 50, cpuNs: 1e8 }] };
+  const rows = lib.statsRows(a, b, 1000);
+  assert.deepEqual(rows.map((r) => [r.label, r.memory, Math.round(r.cpu)]), [["fxfm", 120, 50], ["GPU", 50, 10], ["Total", 170, 60]]);
+  // First sample: no CPU yet.
+  assert.deepEqual(lib.statsRows(null, b, 0).map((r) => r.cpu), [null, null, null]);
+});
+
+test("operationRow: running jobs and queued transfers", () => {
+  const run = lib.operationRow({ kind: "copy", background: true, progress: { current: "/a/big.iso", doneFiles: 1, totalFiles: 3, doneBytes: 25, totalBytes: 100 } });
+  assert.deepEqual(run, { what: "Copy 1 / 3 file(s)", detail: "big.iso", state: "25 %" });
+  assert.equal(lib.operationRow({ kind: "move", background: false, progress: null }).state, "0 % (window)");
+  assert.deepEqual(lib.operationRow({ queued: true, kind: "move", paths: ["/x/a.txt"], target: "/Volumes/nas" }), { what: "Move a.txt → /Volumes/nas", detail: "", state: "queued" });
+  assert.equal(lib.operationRow({ queued: true, kind: "copy", paths: ["/a", "/b"], target: "/t" }).what, "Copy 2 items → /t");
 });

@@ -23,6 +23,7 @@ mod remote;
 mod search;
 mod smb;
 mod state;
+mod stats;
 mod translocation;
 mod volwatch;
 
@@ -30,6 +31,7 @@ use std::time::Duration;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 fn main() {
+    let _ = stats::STARTED.set(std::time::Instant::now());
     // Core warnings (a move that kept a source, a Trash or attribute failure) go to
     // ~/Library/Logs/fxfm/fxfm.log and stderr.
     if let Some(home) = std::env::var_os("HOME") {
@@ -60,6 +62,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             quit::quit_app,
+            stats::app_stats,
             commands::list_dir,
             commands::list_volumes,
             commands::nearest_existing,

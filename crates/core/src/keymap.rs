@@ -456,6 +456,13 @@ pub static COMMANDS: &[CommandDef] = &[
         available: true,
     },
     CommandDef {
+        id: "cm_operations",
+        menu: "Commands",
+        title: "Background operations…",
+        defaults: &[],
+        available: true,
+    },
+    CommandDef {
         id: "cm_multi_rename",
         menu: "Files",
         title: "Multi-rename…",
@@ -571,6 +578,13 @@ pub static COMMANDS: &[CommandDef] = &[
         id: "cm_help_keys",
         menu: "Help",
         title: "Keyboard shortcuts",
+        defaults: &[],
+        available: true,
+    },
+    CommandDef {
+        id: "cm_stats",
+        menu: "Help",
+        title: "Statistics…",
         defaults: &[],
         available: true,
     },

@@ -923,20 +923,33 @@ export function searchUnder(location) {
 }
 
 /** The `search_start` request, or null for an empty query (the window clears its rows then). */
-export function searchRequest({ query, scope, location, archives, text = "", caseSensitive = false }) {
+export function searchRequest({ query, scope, location, archives, text = "", caseSensitive = false, wholeWords = false, utf16 = false, notContaining = false }) {
   const q = query.trim();
   // Containing text always searches the current folder (null when there is none: the backend
-  // says so); an empty name then means every file.
-  if (text) return { query: q, under: location ?? null, archives: false, limit: SEARCH_LIMIT, text, caseSensitive: Boolean(caseSensitive) };
+  // says so); an empty name then means every file. TC's Find text options go with it.
+  if (text) {
+    return {
+      query: q,
+      under: location ?? null,
+      archives: false,
+      limit: SEARCH_LIMIT,
+      text,
+      caseSensitive: Boolean(caseSensitive),
+      wholeWords: Boolean(wholeWords),
+      utf16: Boolean(utf16),
+      notContaining: Boolean(notContaining),
+    };
+  }
   if (!q) return null;
   return { query: q, under: scope === "folder" ? location : null, archives: Boolean(archives), limit: SEARCH_LIMIT };
 }
 
 /** The name of a search's results list: the name query, or the text it looked for. */
-export function searchLabel(query, text) {
+export function searchLabel(query, text, notContaining = false) {
   const q = query.trim();
   if (!text) return q;
-  return q ? `${q} containing "${text}"` : `containing "${text}"`;
+  const what = `${notContaining ? "not containing" : "containing"} "${text}"`;
+  return q ? `${q} ${what}` : what;
 }
 
 /** Where Enter on a result goes: its folder (inside an archive: the inner parent) and the cursor name. */
@@ -1450,6 +1463,64 @@ export function caretMove(value, sel, key, { alt = false, cmd = false, shift = f
   }
   if (!shift) return { start: pos, end: pos, backward: false };
   return pos < anchor ? { start: pos, end: anchor, backward: true } : { start: anchor, end: pos, backward: false };
+}
+
+/** Bytes as "426.3 MB" (1024-based; whole bytes below 1 KB). */
+export function formatBytes(n) {
+  const units = ["KB", "MB", "GB", "TB"];
+  if (!(n >= 1024)) return `${Math.max(0, Math.round(n || 0))} B`;
+  let v = n;
+  let u = -1;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v.toFixed(1)} ${units[u]}`;
+}
+
+/**
+ * Help → Statistics rows from two samples of `app_stats` taken `wallMs` apart: per process its
+ * memory and CPU % (100 % = one core fully busy, as Activity Monitor counts), then the total.
+ * Without a previous sample (or for a new process) the CPU is null ("…").
+ */
+export function statsRows(prev, cur, wallMs) {
+  const before = new Map((prev?.procs ?? []).map((p) => [p.pid, p.cpuNs]));
+  const cpu = (p) => {
+    const was = before.get(p.pid);
+    if (was == null || !(wallMs > 0)) return null;
+    return Math.max(0, ((p.cpuNs - was) / (wallMs * 1e6)) * 100);
+  };
+  const rows = (cur?.procs ?? []).map((p) => ({ label: p.label, pid: p.pid, memory: p.memory, cpu: cpu(p) }));
+  const known = rows.filter((r) => r.cpu != null);
+  rows.push({
+    label: "Total",
+    pid: null,
+    memory: rows.reduce((s, r) => s + r.memory, 0),
+    cpu: known.length && known.length === rows.length ? known.reduce((s, r) => s + r.cpu, 0) : null,
+  });
+  return rows;
+}
+
+/**
+ * One row of the background operations list (TC's background transfer manager): `kind` and
+ * `progress` of a running job, or a queued transfer ({kind, paths, target}). Returns
+ * {what, detail, state}.
+ */
+export function operationRow(op) {
+  const verb = { copy: "Copy", move: "Move", delete: "Delete", upload: "Upload", pack: "Pack" }[op.kind] ?? op.kind;
+  const name = (p) => p.slice(p.lastIndexOf("/") + 1) || p;
+  if (op.queued) {
+    const n = op.paths.length;
+    return { what: `${verb} ${n === 1 ? name(op.paths[0]) : `${n} items`} → ${op.target}`, detail: "", state: "queued" };
+  }
+  const p = op.progress;
+  const part = (d, t) => (t > 0 ? Math.min(100, Math.floor((d / t) * 100)) : 0);
+  const pct = p ? (p.totalBytes > 0 ? part(p.doneBytes, p.totalBytes) : part(p.doneFiles, p.totalFiles)) : 0;
+  return {
+    what: `${verb}${p ? ` ${groupThousands(p.doneFiles)} / ${groupThousands(p.totalFiles)} file(s)` : ""}`,
+    detail: p?.current ? name(p.current) : "",
+    state: `${pct} %${op.background ? "" : " (window)"}`,
+  };
 }
 
 /** Connect to server: groups hold servers and groups, at most this many levels deep. */

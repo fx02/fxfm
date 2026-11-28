@@ -61,8 +61,9 @@ import {
   copyMoveTo,
   copyNames,
   clearQueue,
+  showStats,
+  showOperations,
   queuedCount,
-  showBackgroundJob,
   shareLinks,
   pasteFiles,
   undoLast,
@@ -494,6 +495,8 @@ export const handlers = {
       keyTableRows([...app.commands.values()], app.keymap, (k) => comboLabel(k, keyMods())),
     ),
   cm_context_menu: () => contextMenu(activePanel(), activePanel().cursorIndex),
+  cm_stats: () => showStats(),
+  cm_operations: () => showOperations(),
   cm_quick_filter: () => activePanel().openFilter(),
   cm_back: () => activePanel().goHistory(-1),
   cm_forward: () => activePanel().goHistory(1),
@@ -1489,7 +1492,7 @@ async function main() {
   jobsStrip.addEventListener("click", (e) => {
     if (topModal()) return;
     if (e.target.closest(".clear")) clearQueue();
-    else showBackgroundJob();
+    else showOperations();
   });
   // Quit (Cmd+Q, Exit, red button) with operations running asks first; a second Quit within a
   // few seconds quits without asking (see quit.rs).

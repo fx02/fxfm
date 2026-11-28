@@ -664,7 +664,8 @@ table.keys td button { min-width: 0; padding: 0 8px; }
 .dialog.search .line > span:first-child { width: 4em; flex: none; }
 .dialog.search .line input[type="text"] { flex: 1; min-width: 0; width: auto; }
 .dialog.search .opt { display: inline-flex; align-items: center; gap: 4px; }
-.dialog.search .line .grow { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.dialog.search .line .grow { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 12em; }
+.dialog.search .line.text { flex-wrap: wrap; row-gap: 4px; }
 .dialog.search .line .grow > span { width: 4em; flex: none; }
 .dialog.search .line .grow input { flex: 1; min-width: 0; width: auto; }
 .dialog.search .opt input { width: auto; margin: 0; }
@@ -782,6 +783,15 @@ table.keys td button { min-width: 0; padding: 0 8px; }
 .dialog.tablebox { width: min(640px, 90vw); }
 .dialog.tablebox .scroll { max-height: 60vh; overflow: auto; }
 .dialog.tablebox table { border-collapse: collapse; width: 100%; }
+.dialog.stats td:nth-child(n+2), .dialog.stats th:nth-child(n+2) { text-align: right; font-variant-numeric: tabular-nums; }
+.dialog.stats tr.total td { font-weight: bold; border-top: 1px solid var(--line); }
+.dialog.stats .facts p { margin: 6px 0 0; }
+.dialog.ops .opslist { min-height: 8em; max-height: 50vh; overflow: auto; background: var(--field); border: 1px solid var(--border); outline: none; }
+.dialog.ops .opslist:focus { border-color: var(--active); }
+.dialog.ops .oprow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 7em; gap: 8px; padding: 2px 6px; white-space: nowrap; cursor: default; }
+.dialog.ops .oprow > span { overflow: hidden; text-overflow: ellipsis; }
+.dialog.ops .oprow .state { text-align: right; font-variant-numeric: tabular-nums; }
+.dialog.ops .oprow.sel { background: var(--active); color: #fff; }
 .dialog.tablebox th { text-align: left; position: sticky; top: 0; background: var(--chrome); }
 .dialog.tablebox th, .dialog.tablebox td { padding: 2px 8px; border-bottom: 1px solid var(--line); }
 

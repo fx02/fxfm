@@ -12,7 +12,7 @@ pub use archives::{
     index_archive, index_archives_under, needs_reindex, ArchiveOptions, ArchiveOutcome,
     ArchiveStamp,
 };
-pub use content::{file_contains, Needle};
+pub use content::{file_contains, Needle, TextOptions};
 pub use index::{apply_change, Change, EntryId, Index, Meta};
 pub use query::{fold, rank, Query, Term};
 pub use scan::{

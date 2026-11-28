@@ -23,6 +23,9 @@ import {
   groupSources,
   groupThousands,
   jobsStrip,
+  formatBytes,
+  statsRows,
+  operationRow,
   IS_LINUX,
   jobErrorBox,
   jobServers,
@@ -339,9 +342,117 @@ function paintJobs() {
   strip.querySelector(".clear").hidden = !queued.length;
 }
 
-/** A click on the strip: the first background job's progress window again. */
-export function showBackgroundJob() {
-  [...jobs.values()].find((j) => j.background)?.toForeground();
+/**
+ * Commands → Background operations (TC's background transfer manager; also a click on the
+ * strip): every running operation and every queued one. Show brings a running one's progress
+ * window back, Cancel stops it; Remove drops a queued one, Up/Down change the queue's order.
+ * ↑/↓ choose a row, Enter = Show, Delete = Cancel or Remove, Esc closes.
+ */
+export function showOperations() {
+  const { backdrop, box, body, row } = frame("Background operations", "tablebox ops");
+  const list = el("div", "opslist");
+  list.tabIndex = 0;
+  const empty = el("p", "note", "No operations are running or queued.");
+  body.append(list, empty);
+  const btn = (label, fn) => {
+    const b = el("button", null, label);
+    b.addEventListener("click", () => {
+      fn();
+      paint();
+      list.focus();
+    });
+    row.append(b);
+    return b;
+  };
+  /** The chosen row: a Job or a queued item (kept by identity across repaints). */
+  let chosen = null;
+  const items = () => [...[...jobs.values()].map((j) => ({ job: j })), ...queued.map((q) => ({ q }))];
+  const current = () => items().find((it) => (it.job ?? it.q) === chosen) ?? null;
+  const showBtn = btn("Show", () => {
+    const it = current();
+    if (!it?.job) return;
+    close();
+    it.job.toForeground();
+  });
+  const cancelBtn = btn("Cancel operation", () => current()?.job?.cancel());
+  const removeBtn = btn("Remove", () => {
+    const i = queued.indexOf(current()?.q);
+    if (i >= 0) queued.splice(i, 1);
+    paintJobs();
+  });
+  const move = (d) => {
+    const i = queued.indexOf(current()?.q);
+    const j = i + d;
+    if (i < 0 || j < 0 || j >= queued.length) return;
+    [queued[i], queued[j]] = [queued[j], queued[i]];
+  };
+  const upBtn = btn("Up", () => move(-1));
+  const downBtn = btn("Down", () => move(1));
+  btn("Close", () => close());
+  const modal = { el: backdrop };
+  let timer = 0;
+  const close = () => {
+    clearInterval(timer);
+    popModal(modal);
+  };
+  function paint() {
+    const all = items();
+    if (!all.some((it) => (it.job ?? it.q) === chosen)) chosen = all[0] ? (all[0].job ?? all[0].q) : null;
+    list.replaceChildren(
+      ...all.map((it) => {
+        const r = operationRow(it.job ? { kind: it.job.req.kind, progress: it.job.progress, background: it.job.background } : { ...it.q, queued: true });
+        const line = el("div", "oprow");
+        line.append(el("span", "what", r.what), el("span", "detail", r.detail), el("span", "state", r.state));
+        line.classList.toggle("sel", (it.job ?? it.q) === chosen);
+        line.addEventListener("mousedown", () => {
+          // In place: a repaint would replace the row and lose the double-click.
+          chosen = it.job ?? it.q;
+          for (const l of list.children) l.classList.toggle("sel", l === line);
+          buttons();
+        });
+        line.addEventListener("dblclick", () => showBtn.click());
+        return line;
+      }),
+    );
+    empty.hidden = all.length > 0;
+    buttons();
+  }
+  function buttons() {
+    const it = current();
+    showBtn.disabled = !it?.job;
+    cancelBtn.disabled = !it?.job;
+    removeBtn.disabled = !it?.q;
+    upBtn.disabled = !it?.q || queued.indexOf(it.q) <= 0;
+    downBtn.disabled = !it?.q || queued.indexOf(it.q) >= queued.length - 1;
+  }
+  modal.onKey = (e) => {
+    const all = items();
+    const i = all.findIndex((it) => (it.job ?? it.q) === chosen);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const n = all[Math.min(all.length - 1, Math.max(0, i + (e.key === "ArrowUp" ? -1 : 1)))];
+      if (n) chosen = n.job ?? n.q;
+      paint();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const f = document.activeElement;
+      if (f?.tagName === "BUTTON" && box.contains(f)) f.click();
+      else showBtn.click();
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      (current()?.job ? cancelBtn : removeBtn).click();
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      cycleFocus(box, e);
+    }
+  };
+  pushModal(modal);
+  paint();
+  list.focus();
+  timer = setInterval(() => (backdrop.isConnected ? paint() : clearInterval(timer)), 500);
 }
 
 /** × on the strip: drops the operations still waiting (the running one goes on). */
@@ -352,6 +463,69 @@ export async function clearQueue() {
   if (r !== "yes") return;
   queued.splice(0, n);
   paintJobs();
+}
+
+/**
+ * Help → Statistics: memory and CPU of fxfm and its WebKit processes (refreshed every second),
+ * the search index and the background operations. Esc or OK closes it.
+ */
+export async function showStats() {
+  const { backdrop, box, body, row } = frame("Statistics", "tablebox stats");
+  const table = el("table");
+  const facts = el("div", "facts");
+  body.append(table, facts);
+  const ok = el("button", null, "OK");
+  row.append(ok);
+  const modal = { el: backdrop };
+  let prev = null;
+  let prevAt = 0;
+  let timer = 0;
+  const close = () => {
+    clearInterval(timer);
+    popModal(modal);
+  };
+  ok.addEventListener("click", close);
+  modal.onKey = (e) => {
+    if (e.key === "Escape" || e.key === "Enter") {
+      e.preventDefault();
+      close();
+    }
+  };
+  const hms = (s) => `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  const paint = async () => {
+    let cur;
+    try {
+      cur = await ctx.invoke("app_stats");
+    } catch (e) {
+      facts.textContent = `Cannot read the statistics: ${e}`;
+      return;
+    }
+    const now = performance.now();
+    const rows = statsRows(prev, cur, now - prevAt);
+    prev = cur;
+    prevAt = now;
+    const tr = (cells, cls) => {
+      const r = el("tr", cls);
+      for (const [c, k] of cells) r.append(el(k ?? "td", null, c));
+      return r;
+    };
+    table.replaceChildren(
+      tr([["Process", "th"], ["PID", "th"], ["Memory", "th"], ["CPU", "th"]]),
+      ...rows.map((r) =>
+        tr([[r.label], [r.pid == null ? "" : String(r.pid)], [formatBytes(r.memory)], [r.cpu == null ? "…" : `${r.cpu.toFixed(1)} %`]], r.pid == null ? "total" : null),
+      ),
+    );
+    const running = [...jobs.values()];
+    facts.replaceChildren(
+      el("p", null, `Search index: ${groupThousands(cur.indexEntries)} entries, ${formatBytes(cur.indexBytes)} on disk`),
+      el("p", null, `Operations: ${running.length} running (${running.filter((j) => j.background).length} in the background), ${queued.length} queued`),
+      el("p", null, `Running for ${hms(cur.uptimeSecs)} · ${cur.cores} CPU cores (100 % = one core)`),
+    );
+  };
+  pushModal(modal);
+  ok.focus();
+  await paint();
+  timer = setInterval(() => (backdrop.isConnected ? paint() : clearInterval(timer)), 1000);
 }
 
 /** How many operations wait in the queue (the quit question counts them). */

@@ -1,10 +1,7 @@
 # fxfm roadmap
 
 ## Next
-- **Help → Statistics** (owner's idea, 2026-11-28): memory (physical footprint) and CPU of fxfm and its WebKit processes (Web Content, GPU, Networking; on macOS found by their responsible app), their sum, the index's entries and size, background jobs, uptime; refreshed every second.
 From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
-- A list of the background operations (TC's transfer manager: the queue, remove one, + / −), opened from the strip.
-- Text search options as in TC's Find text (whole words, UTF-16 and other encodings, inside archives).
 - Folder tabs per panel.
 - Thumbnails.
 - Screen-reader labels (VoiceOver).
@@ -16,6 +13,7 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - No saved comparisons; by content only for local files.
 
 ## Search
+- Find files text options still missing: other encodings (ANSI code pages), hex, regular expressions, searching inside archives.
 - A full rebuild briefly holds two indexes in memory (about 2x RAM) while the new one replaces the old. By design: dropping the old index first would leave searches without results for the whole scan.
 
 ## Servers (after plan 3)
@@ -42,6 +40,7 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - Drag out starts a GTK drag from the page's mouse press; on Wayland a drag without a fresh event may not start.
 
 ## Done
+- **Statistics, operations list, Find text options** (2026-11-28): Help → Statistics… (memory and CPU of fxfm and its WebKit processes, the index, the operations, uptime); Commands → Background operations… (TC's background transfer manager: running and queued operations, Show / Cancel / Remove / Up / Down; also a click on the strip); Find files text options Whole words, UTF-16 and NOT containing.
 - **Linux packages** (2026-11-28): Debian packages for amd64 and arm64 (Docker build, scripts/build-linux.sh) with Linux equivalents of the macOS parts (see docs/superpowers/plans/2026-11-27-linux-port.md and MANUAL "Linux").
 - **Fix: a move to a share left the sources** (2026-11-28): a cross-device move compared the copy's mtime with the source, and SMB shares (also FAT, FTP) do not keep it, so every source was kept. It now compares the source with its own size and mtime taken when it was copied.
 - **TC habits and Linux wording** (2026-11-28): Ctrl/Cmd+click and Shift+click mark in the panels; F2 with a path moves the item (`../x`, `sub/x`); ←/→ walk the buttons of a question; F2 = Queue in the F5/F6 dialog and Background in a progress window; right-click presets on the panel splitter; Find files turns Everywhere off while a text search runs (it reads the current folder); the Linux build names keys Ctrl/Alt/Super and says "file manager" and "System icons".

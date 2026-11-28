@@ -117,7 +117,7 @@ async function buildIndex(report) {
  */
 function showWindow(ctx, initialStatus) {
   let status = initialStatus;
-  const memory = { query: "", scope: "everywhere", archives: false, text: "", caseSensitive: false, ...ctx.memory };
+  const memory = { query: "", scope: "everywhere", archives: false, text: "", caseSensitive: false, wholeWords: false, utf16: false, notContaining: false, ...ctx.memory };
   let state = searchWindowState(undefined, { type: "clear" });
   let sel = -1;
   /** Header sort ({by, desc}) or null: the search's own order (`rank`, given as rows arrive). */
@@ -158,11 +158,24 @@ function showWindow(ctx, initialStatus) {
   caseSens.checked = memory.caseSensitive;
   const caseLine = el("label", "opt");
   caseLine.append(caseSens, " Case sensitive");
+  // TC's Find text options.
+  const option = (label, on, title) => {
+    const cb = el("input");
+    cb.type = "checkbox";
+    cb.checked = on;
+    const l = el("label", "opt");
+    l.append(cb, ` ${label}`);
+    if (title) l.title = title;
+    return { cb, l };
+  };
+  const wholeWords = option("Whole words", memory.wholeWords, "Whole words only: no letter, digit or _ right before or after the text");
+  const utf16 = option("UTF-16", memory.utf16, "Also look for the text in UTF-16 (little and big endian), besides UTF-8");
+  const notContaining = option("NOT containing", memory.notContaining, "Find files NOT containing the text");
   const textLine = el("div", "line text");
   const textLabel = el("label", "grow");
   textLabel.append(el("span", null, "Text:"), text);
-  textLine.append(textLabel, caseLine);
-  const label = () => searchLabel(name.value, text.value);
+  textLine.append(textLabel, caseLine, wholeWords.l, utf16.l, notContaining.l);
+  const label = () => searchLabel(name.value, text.value, notContaining.cb.checked);
 
   const radio = (label, value) => {
     const r = el("input");
@@ -506,6 +519,9 @@ function showWindow(ctx, initialStatus) {
       query: name.value,
       text: text.value,
       caseSensitive: caseSens.checked,
+      wholeWords: wholeWords.cb.checked,
+      utf16: utf16.cb.checked,
+      notContaining: notContaining.cb.checked,
       scope: scope(),
       location: under,
       archives: !archLine.hidden && archives.checked,
@@ -554,6 +570,9 @@ function showWindow(ctx, initialStatus) {
     memory.query = name.value;
     memory.text = text.value;
     memory.caseSensitive = caseSens.checked;
+    memory.wholeWords = wholeWords.cb.checked;
+    memory.utf16 = utf16.cb.checked;
+    memory.notContaining = notContaining.cb.checked;
     if (state.id != null && !state.done) await invoke("search_cancel", { id: state.id }).catch(() => {});
     await ask("closed", { memory, items: state.rows, query: label() }).catch((e) => console.error("fxfm: closed", e));
   };
@@ -668,11 +687,13 @@ function showWindow(ctx, initialStatus) {
     if (Boolean(text.value) !== textForced) applyScopes(false);
     schedule();
   });
-  caseSens.addEventListener("change", () => {
-    memory.caseSensitive = caseSens.checked;
-    run();
-    text.focus();
-  });
+  for (const [cb, key] of [[caseSens, "caseSensitive"], [wholeWords.cb, "wholeWords"], [utf16.cb, "utf16"], [notContaining.cb, "notContaining"]]) {
+    cb.addEventListener("change", () => {
+      memory[key] = cb.checked;
+      if (text.value) run();
+      text.focus();
+    });
+  }
   for (const c of [everywhere.r, folder.r, archives]) {
     c.addEventListener("change", () => {
       memory.scope = scope();

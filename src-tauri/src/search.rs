@@ -132,6 +132,14 @@ pub struct SearchReq {
     pub text: String,
     #[serde(default)]
     pub case_sensitive: bool,
+    /// TC's Find text options.
+    #[serde(default)]
+    pub whole_words: bool,
+    #[serde(default)]
+    pub utf16: bool,
+    /// Files that do NOT contain the text.
+    #[serde(default)]
+    pub not_containing: bool,
 }
 
 enum Job {
@@ -609,7 +617,12 @@ impl Service {
             )
         };
         let under = req.under.as_deref().map(trim);
-        if let Some(needle) = fxfm_core::search::Needle::new(&req.text, req.case_sensitive) {
+        let text_opts = fxfm_core::search::TextOptions {
+            case_sensitive: req.case_sensitive,
+            whole_words: req.whole_words,
+            utf16: req.utf16,
+        };
+        if let Some(needle) = fxfm_core::search::Needle::new(&req.text, text_opts) {
             // Content search walks the folder: reading every file of the index would take hours.
             let Some(under) = under else {
                 lock(&inner.current).take();
@@ -622,7 +635,10 @@ impl Service {
                 &req.query
             });
             let limit = req.limit.max(1) as usize;
-            std::thread::spawn(move || inner.walk_content(id, &cancel, &q, &under, &needle, limit));
+            let invert = req.not_containing;
+            std::thread::spawn(move || {
+                inner.walk_content(id, &cancel, &q, &under, &needle, invert, limit)
+            });
             return Ok(id);
         }
         if under.is_none() && !ready {

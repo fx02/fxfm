@@ -198,7 +198,9 @@ impl Inner {
     }
 
     /// Containing text: walks `under` like a name search and keeps the files (not folders, not
-    /// archive entries) whose content has `needle`. Unreadable files are skipped.
+    /// archive entries) whose content has `needle` (with `invert`: does not have it). Unreadable
+    /// files are skipped either way.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn walk_content(
         &self,
         id: u64,
@@ -206,6 +208,7 @@ impl Inner {
         q: &Query,
         under: &str,
         needle: &fxfm_core::search::Needle,
+        invert: bool,
         limit: usize,
     ) {
         let mut total = 0u64;
@@ -217,8 +220,10 @@ impl Inner {
                 .into_iter()
                 .filter(|h| !h.meta.is_dir && !h.meta.in_archive && readable_here(&h.path))
                 .filter(|h| {
-                    fxfm_core::search::file_contains(Path::new(&h.path), needle, cancel)
-                        .unwrap_or(false)
+                    match fxfm_core::search::file_contains(Path::new(&h.path), needle, cancel) {
+                        Ok(has) => has != invert && !cancel.load(Ordering::Relaxed),
+                        Err(_) => false,
+                    }
                 })
                 .collect();
             if found.is_empty() {
