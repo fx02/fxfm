@@ -2676,3 +2676,13 @@ test("operationRow: running jobs and queued transfers", () => {
   assert.deepEqual(lib.operationRow({ queued: true, kind: "move", paths: ["/x/a.txt"], target: "/Volumes/nas" }), { what: "Move a.txt → /Volumes/nas", detail: "", state: "queued" });
   assert.equal(lib.operationRow({ queued: true, kind: "copy", paths: ["/a", "/b"], target: "/t" }).what, "Copy 2 items → /t");
 });
+
+test("savedSharesOn finds the saved SMB connections of a network computer", async () => {
+  const { savedSharesOn } = await import("./lib.mjs");
+  const e = (name, host, protocol = "smb") => ({ kind: "server", name, host, protocol });
+  const list = [e("music", "NAS.local"), e("web", "nas.local", "sftp"), e("pub", "10.0.0.5"), e("f", "kodi"), e("x", "other")];
+  const names = (h) => savedSharesOn(list, h).map((x) => x.name);
+  assert.deepEqual(names({ name: "nas", host: "nas.local", address: null }), ["music"]);
+  assert.deepEqual(names({ name: "KODI", host: "KODI", address: "10.0.0.5" }), ["pub", "f"]);
+  assert.deepEqual(names({ name: "none", host: "none.local", address: null }), []);
+});

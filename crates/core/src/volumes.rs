@@ -133,9 +133,13 @@ pub fn linux_drives(mounts: &str, gvfs_dir: &str, gvfs: &[String]) -> Vec<(Strin
     let mut found: Vec<(String, String, bool)> = Vec::new();
     for line in mounts.lines() {
         let mut it = line.split_whitespace();
-        let (Some(_dev), Some(mp), Some(fstype)) = (it.next(), it.next(), it.next()) else {
+        let (Some(dev), Some(mp), Some(fstype)) = (it.next(), it.next(), it.next()) else {
             continue;
         };
+        // A mounted disk image (.iso, .img) is not a drive.
+        if dev.starts_with("/dev/loop") {
+            continue;
+        }
         let mp = unescape_mount(mp);
         let network = NETWORK_TYPES.contains(&fstype);
         let removable = ["/media", "/mnt", "/run/media"]
@@ -184,6 +188,79 @@ fn is_network_fs(path: &Path) -> bool {
     matches!(bytes.as_slice(), b"smbfs" | b"afpfs" | b"nfs" | b"webdav")
 }
 
+/// Whether `diskutil info -plist` output describes a disk image (a mounted .dmg, .iso,
+/// .sparsebundle): its bus protocol is "Disk Image", a USB stick's is "USB".
+pub fn is_disk_image_info(plist: &str) -> bool {
+    let Some(i) = plist.find("<key>BusProtocol</key>") else {
+        return false;
+    };
+    plist[i..]
+        .lines()
+        .nth(1)
+        .is_some_and(|l| l.trim() == "<string>Disk Image</string>")
+}
+
+/// macOS: what `path` is mounted from (`/dev/disk4s1`, `//user@nas/share`), its filesystem
+/// id and whether Finder hides it (`nobrowse`).
+#[cfg(target_os = "macos")]
+fn mount_source(path: &Path) -> Option<(String, [i32; 2], bool)> {
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: valid C string and out-pointer.
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let from: Vec<u8> = st
+        .f_mntfromname
+        .iter()
+        .take_while(|&&b| b != 0)
+        .map(|&b| b as u8)
+        .collect();
+    let hidden = st.f_flags & libc::MNT_DONTBROWSE as u32 != 0;
+    Some((
+        String::from_utf8_lossy(&from).into_owned(),
+        // SAFETY: fsid_t is two i32s (its field is private in libc).
+        unsafe { std::mem::transmute::<libc::fsid_t, [i32; 2]>(st.f_fsid) },
+        hidden,
+    ))
+}
+
+/// macOS: disk image answers by (device, filesystem id), for the mounts there are now.
+#[cfg(target_os = "macos")]
+type Seen = std::collections::HashMap<(String, [i32; 2]), bool>;
+
+#[cfg(target_os = "macos")]
+static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+
+/// macOS: whether the volume at `path` is a mounted disk image or hidden from Finder. Disk
+/// images (an app's .dmg) are not drives, so the drive list leaves them out; a USB disk stays.
+/// `diskutil` is asked once per mount; `live` collects the keys of the mounts seen, so
+/// `list_volumes` can forget the others (a device number is reused by the next disk).
+#[cfg(target_os = "macos")]
+fn is_image_or_hidden(path: &Path, seen: &mut Seen, live: &mut Vec<(String, [i32; 2])>) -> bool {
+    let Some((from, fsid, hidden)) = mount_source(path) else {
+        return false;
+    };
+    if hidden {
+        return true;
+    }
+    if !from.starts_with("/dev/disk") {
+        return false;
+    }
+    let key = (from, fsid);
+    live.push(key.clone());
+    if let Some(&known) = seen.get(&key) {
+        return known;
+    }
+    let image = std::process::Command::new("/usr/sbin/diskutil")
+        .args(["info", "-plist", &key.0])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| is_disk_image_info(&String::from_utf8_lossy(&o.stdout)));
+    seen.insert(key, image);
+    image
+}
+
 #[cfg(target_os = "macos")]
 pub fn list_volumes(home: &Path) -> Vec<Volume> {
     let root = Path::new("/");
@@ -206,6 +283,15 @@ pub fn list_volumes(home: &Path) -> Vec<Volume> {
         volume(root_name, root, VolumeKind::Root),
         volume("~".into(), home, VolumeKind::Home),
     ];
+    let mut guard = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = guard.get_or_insert_with(Seen::new);
+    let mut live = Vec::new();
+    let others: Vec<(String, std::path::PathBuf)> = others
+        .into_iter()
+        .filter(|(_, p)| !is_image_or_hidden(p, seen, &mut live))
+        .collect();
+    seen.retain(|k, _| live.contains(k));
+    drop(guard);
     for (name, p) in others {
         let kind = if is_network_fs(&p) {
             VolumeKind::Network
@@ -257,6 +343,7 @@ mod tests {
 nas:/export /srv/nfs nfs4 rw 0 0
 tmpfs /run tmpfs rw 0 0
 /dev/sdc1 /media vfat rw 0 0
+/dev/loop7 /media/me/Installer iso9660 ro 0 0
 gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
 ";
         let gvfs = vec![
@@ -306,6 +393,15 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
         assert!(on_network_volume(Path::new(&item)));
     }
 
+    /// Read-only check with a mounted disk image: `FXFM_IMAGE_VOLUME=/Volumes/<image>`.
+    #[test]
+    #[ignore = "needs a mounted disk image (FXFM_IMAGE_VOLUME)"]
+    fn a_mounted_disk_image_is_no_drive() {
+        let image = std::env::var("FXFM_IMAGE_VOLUME").expect("FXFM_IMAGE_VOLUME");
+        let home = dirs::home_dir().unwrap();
+        assert!(list_volumes(&home).iter().all(|v| v.path != image));
+    }
+
     #[test]
     fn volumes_start_with_root_and_home() {
         let home = dirs::home_dir().unwrap();
@@ -314,6 +410,18 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0
         assert_eq!(v[0].path, "/");
         assert_eq!(v[1].kind, VolumeKind::Home);
         assert!(v[0].total > 0);
+    }
+
+    #[test]
+    fn disk_images_are_told_from_usb_disks() {
+        let info = |proto: &str| {
+            format!("<dict>\n\t<key>BusProtocol</key>\n\t<string>{proto}</string>\n\t<key>Internal</key>\n\t<false/>\n</dict>\n")
+        };
+        assert!(is_disk_image_info(&info("Disk Image")));
+        assert!(!is_disk_image_info(&info("USB")));
+        assert!(!is_disk_image_info(&info("Apple Fabric")));
+        assert!(!is_disk_image_info("<dict><key>Error</key><true/></dict>"));
+        assert!(!is_disk_image_info(""));
     }
 
     #[test]

@@ -40,6 +40,7 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - Drag out starts a GTK drag from the page's mouse press; on Wayland a drag without a fresh event may not start.
 
 ## Done
+- **Network in the drive menu, disk images hidden** (2026-11-29): Alt+F1/F2 → Network lists the computers sharing files (Bonjour, NetBIOS) and mounts a saved or new share; mounted disk images (.dmg, .iso, loop devices) are no longer drives.
 - **Statistics, operations list, Find text options** (2026-11-28): Help → Statistics… (memory and CPU of fxfm and its WebKit processes, the index, the operations, uptime); Commands → Background operations… (TC's background transfer manager: running and queued operations, Show / Cancel / Remove / Up / Down; also a click on the strip); Find files text options Whole words, UTF-16 and NOT containing.
 - **Linux packages** (2026-11-28): Debian packages for amd64 and arm64 (Docker build, scripts/build-linux.sh) with Linux equivalents of the macOS parts (see docs/superpowers/plans/2026-11-27-linux-port.md and MANUAL "Linux").
 - **Fix: a move to a share left the sources** (2026-11-28): a cross-device move compared the copy's mtime with the source, and SMB shares (also FAT, FTP) do not keep it, so every source was kept. It now compares the source with its own size and mtime taken when it was copied.

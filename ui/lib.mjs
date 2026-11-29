@@ -2016,6 +2016,17 @@ export function smbHostLabel(h) {
   return extra ? `${h.name} (${extra})` : h.name;
 }
 
+/**
+ * Saved SMB connections (`entries`: server entries) to the network computer `h` ({name, host,
+ * address}): their host is its host name, Bonjour name or address (case and a trailing
+ * ".local" ignored).
+ */
+export function savedSharesOn(entries, h) {
+  const norm = (s) => (s ?? "").trim().toLowerCase().replace(/\.local\.?$/, "");
+  const names = new Set([h.host, h.name, h.address].filter(Boolean).map(norm));
+  return entries.filter((e) => e.kind === "server" && e.protocol === "smb" && names.has(norm(e.host)));
+}
+
 /** Drive-list path of a saved SMB share that is not mounted (never a real folder). */
 export function smbDrivePath(name) {
   return `smb://${name}/`;

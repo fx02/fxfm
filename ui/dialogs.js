@@ -303,6 +303,70 @@ export function showTable(title, head, rows) {
   });
 }
 
+/**
+ * A list to choose from (`items`: texts) with OK and Cancel; resolves with the chosen index or
+ * null. ↑/↓, Home/End choose, Enter or a double-click takes the row, Esc cancels.
+ */
+export function pickList({ title, text, items, okLabel = "OK" }) {
+  return new Promise((resolve) => {
+    const { backdrop, box, body, row } = frame(title, "tablebox ops pick");
+    if (text) body.append(el("p", null, text));
+    const list = el("div", "opslist");
+    list.tabIndex = 0;
+    body.append(list);
+    let sel = 0;
+    const rows = items.map((t, i) => {
+      const line = el("div", "oprow");
+      line.append(el("span", "what", t));
+      line.title = t;
+      line.addEventListener("mousedown", () => choose(i));
+      line.addEventListener("dblclick", () => done(i));
+      return line;
+    });
+    list.append(...rows);
+    const modal = { el: backdrop };
+    const done = (v) => {
+      popModal(modal);
+      resolve(v);
+    };
+    function choose(i) {
+      sel = Math.max(0, Math.min(items.length - 1, i));
+      rows.forEach((r, j) => r.classList.toggle("sel", j === sel));
+      rows[sel]?.scrollIntoView({ block: "nearest" });
+    }
+    const ok = el("button", null, okLabel);
+    ok.addEventListener("click", () => done(sel));
+    const cancel = el("button", null, "Cancel");
+    cancel.addEventListener("click", () => done(null));
+    row.append(ok, cancel);
+    modal.onKey = (e) => {
+      const page = Math.max(1, Math.floor(list.clientHeight / (rows[0]?.offsetHeight || 20)) - 1);
+      const moves = { ArrowUp: -1, ArrowDown: 1, PageUp: -page, PageDown: page };
+      if (e.key in moves) {
+        e.preventDefault();
+        choose(sel + moves[e.key]);
+      } else if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        choose(e.key === "Home" ? 0 : items.length - 1);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const f = document.activeElement;
+        if (f === cancel) done(null);
+        else done(sel);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        done(null);
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        cycleFocus(box, e);
+      }
+    };
+    pushModal(modal);
+    choose(0);
+    list.focus();
+  });
+}
+
 // ---------------------------------------------------------------- jobs
 
 let ctx = null;

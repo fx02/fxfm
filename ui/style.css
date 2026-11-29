@@ -520,8 +520,8 @@ body.viewer {
 .hotfield.hide label { flex: none; }
 .hotfield.hide .hidechar { flex: none; width: 2.2ch; text-align: center; }
 .hotnote { margin-top: 2px; }
-.hotbtns { display: flex; flex-direction: column; gap: 8px; width: 130px; padding-top: 20px; }
-.hotbtns button { width: 100%; }
+.hotbtns { display: flex; flex-direction: column; gap: 8px; width: max-content; min-width: 130px; padding-top: 20px; flex: none; }
+.hotbtns button { width: 100%; white-space: nowrap; }
 .hotbtns .gap { height: 24px; }
 .hotbtns .def { border-color: #0078d7; }
 
@@ -608,8 +608,21 @@ table.keys td button { min-width: 0; padding: 0 8px; }
    right/bottom edge and corner, maximized; the server list takes the room. */
 .dialog.win { position: fixed; display: flex; flex-direction: column; max-width: none; min-width: 0; box-sizing: border-box; }
 .dialog.win > .title { display: flex; align-items: center; cursor: default; user-select: none; -webkit-user-select: none; }
-.dialog.win > .title .winmax { margin-left: auto; padding: 0 6px; border: 1px solid var(--border); background: var(--chrome); line-height: 1.2; cursor: pointer; }
-.dialog.win > .title .winmax:hover { background: var(--soft); }
+/* Window buttons: macOS coloured dots on the left (close, shrink, maximize; the symbol shows
+   on hover), Linux − □ × on the right. */
+.dialog.win > .title .winctls { display: flex; gap: 8px; align-items: center; }
+.dialog.win > .title .winctls.left { order: -1; margin-right: 12px; }
+.dialog.win > .title .winctls.right { margin-left: auto; gap: 4px; }
+.dialog.win > .title .winctls.left .winctl { width: 12px; height: 12px; border-radius: 50%; cursor: default; font-size: 9px; line-height: 12px; text-align: center; color: transparent; box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.25); }
+.dialog.win > .title .winctls.left .winclose { background: #ff5f57; }
+.dialog.win > .title .winctls.left .winshrink { background: #febc2e; }
+.dialog.win > .title .winctls.left .winmax { background: #28c840; }
+.dialog.win > .title .winctls.left:hover .winctl { color: rgba(0, 0, 0, 0.6); }
+.dialog.win > .title .winctls.left:hover .winclose::after { content: "×"; }
+.dialog.win > .title .winctls.left:hover .winshrink::after { content: "−"; }
+.dialog.win > .title .winctls.left:hover .winmax::after { content: "+"; }
+.dialog.win > .title .winctls.right .winctl { padding: 0 6px; border: 1px solid var(--border); background: var(--chrome); line-height: 1.2; cursor: pointer; }
+.dialog.win > .title .winctls.right .winctl:hover { background: var(--soft); }
 .dialog.win .hotmain { flex: 1 1 auto; min-height: 0; }
 .dialog.win .hotleft { display: flex; flex-direction: column; min-height: 0; }
 .dialog.win .srvlist { flex: 1 1 auto; height: auto; min-height: 60px; }
@@ -792,6 +805,8 @@ table.keys td button { min-width: 0; padding: 0 8px; }
 .dialog.ops .oprow > span { overflow: hidden; text-overflow: ellipsis; }
 .dialog.ops .oprow .state { text-align: right; font-variant-numeric: tabular-nums; }
 .dialog.ops .oprow.sel { background: var(--active); color: #fff; }
+.dialog.ops.pick { min-width: 340px; }
+.dialog.ops.pick .oprow { grid-template-columns: minmax(0, 1fr); }
 .dialog.tablebox th { text-align: left; position: sticky; top: 0; background: var(--chrome); }
 .dialog.tablebox th, .dialog.tablebox td { padding: 2px 8px; border-bottom: 1px solid var(--line); }
 

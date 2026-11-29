@@ -206,9 +206,86 @@ pub fn mount_of<'a>(entry: &ServerEntry, mounts: &'a [SmbMount]) -> Option<&'a S
         .find(|m| matches_mount(entry, &m.from))
         .or_else(|| {
             mounts.iter().find(|m| {
-                fxfm_core::servers::matches_mount_resolving(entry, &m.from, &resolve_cached)
+                fxfm_core::servers::matches_mount_resolving(entry, &m.from, &resolve_mount_host)
             })
         })
+}
+
+/// Addresses of a host as a mount table names it. A share mounted from Finder's sidebar has
+/// the Bonjour service as its host (`Ana%E2%80%99s%20MacBook._smb._tcp.local`):
+/// that is resolved to its host name first (`dns-sd -L`, kept for five minutes), so a saved
+/// connection to `Anas-MacBook.local` finds the share Finder mounted.
+fn resolve_mount_host(host: &str) -> Vec<std::net::IpAddr> {
+    match bonjour_service_name(host) {
+        Some(name) => bonjour_host_cached(&name).map_or_else(Vec::new, |h| resolve_cached(&h)),
+        None => resolve_cached(host),
+    }
+}
+
+/// The instance name of a Bonjour SMB service host (`Name._smb._tcp.local`, percent-encoded
+/// in the mount table), else None.
+pub fn bonjour_service_name(host: &str) -> Option<String> {
+    let name = fxfm_core::servers::percent_decode(host);
+    let name = name
+        .trim_end_matches('.')
+        .strip_suffix("._smb._tcp.local")?
+        .to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The host name a Bonjour SMB service resolves to, kept for five minutes (also a failure).
+fn bonjour_host_cached(name: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+    type Cache = HashMap<String, (Instant, Option<String>)>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+    if let Some((at, h)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
+        if at.elapsed() < Duration::from_secs(300) {
+            return h.clone();
+        }
+    }
+    let host = if cfg!(target_os = "macos") {
+        parse_resolve(&dns_sd(
+            &["-L", name, "_smb._tcp", "local."],
+            std::time::Duration::from_millis(700),
+        ))
+    } else {
+        None
+    };
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name.to_string(), (Instant::now(), host.clone()));
+    host
+}
+
+#[cfg(test)]
+mod bonjour_mount_tests {
+    #[test]
+    fn bonjour_service_hosts_of_finder_mounts() {
+        use super::bonjour_service_name as b;
+        assert_eq!(
+            b("Ana%E2%80%99s%20MacBook._smb._tcp.local").as_deref(),
+            Some("Ana\u{2019}s MacBook")
+        );
+        assert_eq!(b("nas._smb._tcp.local.").as_deref(), Some("nas"));
+        assert_eq!(b("nas.local"), None);
+        assert_eq!(b("10.0.0.5"), None);
+        assert_eq!(b("._smb._tcp.local"), None);
+    }
+
+    /// Read-only: `FXFM_BONJOUR_MOUNT=<mount-table host>` and `FXFM_BONJOUR_HOST=<host name>`
+    /// resolve to a common address.
+    #[test]
+    #[ignore = "needs a Bonjour SMB host on the local network"]
+    fn a_finder_mount_host_resolves_like_its_host_name() {
+        let m = std::env::var("FXFM_BONJOUR_MOUNT").unwrap();
+        let h = std::env::var("FXFM_BONJOUR_HOST").unwrap();
+        let a = super::resolve_mount_host(&m);
+        assert!(!a.is_empty());
+        assert!(super::resolve_cached(&h).iter().any(|x| a.contains(x)));
+    }
 }
 
 /// A host name's addresses, cached for five minutes (also when it does not resolve), so the
@@ -787,38 +864,122 @@ fn dns_sd(args: &[&str], wait: std::time::Duration) -> String {
 /// 2 s, plus 1 s per resolve) and, asked at the same time, Windows file servers over NetBIOS.
 #[tauri::command]
 pub async fn smb_browse() -> Vec<SmbHost> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let netbios = std::thread::spawn(netbios_hosts);
-        #[cfg(target_os = "linux")]
-        {
-            let bonjour = parse_avahi(&avahi_browse(std::time::Duration::from_secs(4)));
-            return merge_hosts(bonjour, netbios.join().unwrap_or_default(), &resolve_cached);
+    tauri::async_runtime::spawn_blocking(browse_hosts)
+        .await
+        .unwrap_or_default()
+}
+
+/// The blocking part of `smb_browse`: done in about 3 s, never more than about 8 s (a slow
+/// Bonjour answer is left unresolved). This computer itself is not listed.
+fn browse_hosts() -> Vec<SmbHost> {
+    let netbios = std::thread::spawn(netbios_hosts);
+    #[cfg(target_os = "linux")]
+    {
+        let bonjour = parse_avahi(&avahi_browse(std::time::Duration::from_secs(4)));
+        let all = merge_hosts(bonjour, netbios.join().unwrap_or_default(), &resolve_cached);
+        return not_this_computer(all, &this_computer());
+    }
+    #[allow(unreachable_code)]
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let names = parse_browse(&dns_sd(
+        &["-B", "_smb._tcp", "local."],
+        std::time::Duration::from_millis(1800),
+    ));
+    let bonjour: Vec<SmbHost> = names
+        .into_iter()
+        .take(30)
+        .map(|name| {
+            let host = (std::time::Instant::now() < deadline)
+                .then(|| {
+                    parse_resolve(&dns_sd(
+                        &["-L", &name, "_smb._tcp", "local."],
+                        std::time::Duration::from_millis(700),
+                    ))
+                })
+                .flatten()
+                .unwrap_or_else(|| format!("{name}._smb._tcp.local"));
+            SmbHost {
+                name,
+                host,
+                address: None,
+            }
+        })
+        .collect();
+    // An unresolved Bonjour name is not asked to DNS (that can take seconds).
+    let resolve = |h: &str| {
+        if h.ends_with("._smb._tcp.local") {
+            Vec::new()
+        } else {
+            resolve_cached(h)
         }
-        #[allow(unreachable_code)]
-        let names = parse_browse(&dns_sd(
-            &["-B", "_smb._tcp", "local."],
-            std::time::Duration::from_millis(1800),
-        ));
-        let bonjour: Vec<SmbHost> = names
+    };
+    let all = merge_hosts(bonjour, netbios.join().unwrap_or_default(), &resolve);
+    not_this_computer(all, &this_computer())
+}
+
+/// This computer's host name (`my-mac`, maybe `my-mac.local`; compared without ".local").
+fn this_computer() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer and its length.
+    if unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) } != 0 {
+        return String::new();
+    }
+    let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+/// `hosts` without this computer (`own`: its host name), which shares files to others, not
+/// to itself (Finder leaves it out of Network too).
+pub fn not_this_computer(hosts: Vec<SmbHost>, own: &str) -> Vec<SmbHost> {
+    let key = |s: &str| {
+        let s = s.trim_end_matches('.').to_lowercase();
+        s.strip_suffix(".local").map(str::to_string).unwrap_or(s)
+    };
+    let own = key(own);
+    if own.is_empty() {
+        return hosts;
+    }
+    hosts
+        .into_iter()
+        .filter(|h| key(&h.host) != own && key(&h.name) != own)
+        .collect()
+}
+
+#[cfg(test)]
+mod own_host_tests {
+    use super::*;
+
+    #[test]
+    fn this_computer_is_not_in_the_network_list() {
+        let h = |name: &str, host: &str| SmbHost {
+            name: name.into(),
+            host: host.into(),
+            address: None,
+        };
+        let all = vec![
+            h("My Mac", "My-Mac.local"),
+            h("nas", "nas.local"),
+            h("MY-MAC", "MY-MAC"),
+        ];
+        let names: Vec<String> = not_this_computer(all.clone(), "my-mac.local")
             .into_iter()
-            .take(30)
-            .map(|name| {
-                let out = dns_sd(
-                    &["-L", &name, "_smb._tcp", "local."],
-                    std::time::Duration::from_millis(700),
-                );
-                let host = parse_resolve(&out).unwrap_or_else(|| format!("{name}._smb._tcp.local"));
-                SmbHost {
-                    name,
-                    host,
-                    address: None,
-                }
-            })
+            .map(|h| h.name)
             .collect();
-        merge_hosts(bonjour, netbios.join().unwrap_or_default(), &resolve_cached)
-    })
-    .await
-    .unwrap_or_default()
+        assert_eq!(names, ["nas"]);
+        assert_eq!(not_this_computer(all, "").len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod browse_live {
+    /// Read-only: browses the real local network and prints what it found and how long it took.
+    #[test]
+    #[ignore = "browses the local network"]
+    fn browse_the_local_network() {
+        let t = std::time::Instant::now();
+        let hosts = super::browse_hosts();
+        eprintln!("{:?} in {:?}", hosts, t.elapsed());
+    }
 }
 
 #[cfg(test)]
@@ -1123,7 +1284,7 @@ pub fn run_with_tty_password(
 
 /// The disk shares of a server (`smbutil view`), as the user would see them: a guest or a
 /// Kerberos login, or a user with `password` (typed through a terminal, never an argument).
-/// Blocking, at most 20 s.
+/// Blocking, at most 10 s.
 pub fn list_shares(entry: &ServerEntry, password: Option<&str>) -> Result<Vec<ShareName>, String> {
     let login = !entry.user.trim().is_empty() && !entry.kerberos;
     if login && password.is_none() {
@@ -1138,7 +1299,7 @@ pub fn list_shares(entry: &ServerEntry, password: Option<&str>) -> Result<Vec<Sh
         program,
         &args,
         password.filter(|_| login),
-        std::time::Duration::from_secs(20),
+        std::time::Duration::from_secs(10),
     ) {
         Err(e) if !cfg!(target_os = "macos") && e.contains("No such file") => {
             return Err("Shares… needs smbclient (install the smbclient package)".into())
@@ -1171,14 +1332,19 @@ pub fn list_shares(entry: &ServerEntry, password: Option<&str>) -> Result<Vec<Sh
 }
 
 /// `list_shares` for the server edit dialog's Shares… button (the entry may be unsaved).
+/// Without a typed `password`, the one kept for the saved connection `id` is used.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn smb_list_shares(
+    app: tauri::AppHandle,
     host: String,
     port: u16,
     user: String,
     kerberos: bool,
     password: Option<fxfm_core::archive::pack::Secret>,
+    id: Option<String>,
 ) -> Result<Vec<ShareName>, String> {
+    use tauri::Manager;
     if host.trim().is_empty() {
         return Err("Host is required".into());
     }
@@ -1191,7 +1357,21 @@ pub async fn smb_list_shares(
         ..ServerEntry::default()
     };
     tauri::async_runtime::spawn_blocking(move || {
-        list_shares(&entry, password.as_ref().map(|p| p.0.as_str()))
+        let kept = match (&password, &id) {
+            (None, Some(id)) => {
+                let state = app.state::<crate::state::AppState>();
+                state.remote.known_password(
+                    &crate::remote::data_of(&state),
+                    id,
+                    &entry.host,
+                    entry.port,
+                    &entry.user,
+                )
+            }
+            _ => None,
+        };
+        let pw = password.as_ref().map(|p| p.0.as_str()).or(kept.as_deref());
+        list_shares(&entry, pw)
     })
     .await
     .map_err(|e| e.to_string())?

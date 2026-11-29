@@ -369,6 +369,35 @@ impl Connector {
         }
     }
 
+    /// The password kept for the saved SMB server `id` (this session's, else the saved one),
+    /// for Shares… in the connection editor. Only for that server's own host, port and user:
+    /// an edited host never gets it. None when there is none or the vault is locked.
+    pub fn known_password(
+        &self,
+        data: &DataLocation,
+        id: &str,
+        host: &str,
+        port: u16,
+        user: &str,
+    ) -> Option<String> {
+        let same = lock(&self.servers).find_by_id(id).is_some_and(|e| {
+            e.protocol == Protocol::Smb
+                && e.host.trim().eq_ignore_ascii_case(host.trim())
+                && e.port == port
+                && e.user.trim() == user.trim()
+        });
+        if !same {
+            return None;
+        }
+        let acct = account(id, secrets::SecretKind::Password);
+        if let Ok(Some(s)) = self.session_secrets.get(&acct) {
+            return Some(s);
+        }
+        self.with_store(data, |st| st.get(&acct))
+            .and_then(|r| r.ok())
+            .flatten()
+    }
+
     /// Every account a server in the list can have.
     fn accounts(&self) -> Vec<String> {
         lock(&self.servers)
@@ -1094,7 +1123,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
         .map_err(|e| e.to_string())
 }
 
-fn data_of(state: &AppState) -> DataLocation {
+pub(crate) fn data_of(state: &AppState) -> DataLocation {
     lock(&state.data).clone()
 }
 

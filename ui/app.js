@@ -98,6 +98,7 @@ import {
   disconnectShare,
   initServers,
   lostServer,
+  networkFlow,
   serversLost,
   showConnect,
 } from "./servers.js";
@@ -182,14 +183,17 @@ function goServer(panel, drive) {
   return connectFlow({ server: drive.server }, { panel, localDir: false });
 }
 
-/** Drive menu rows: the drives, then the saved SFTP/SCP/FTP servers (connection manager order). */
+/** Drive menu → Network: the computers sharing files on the local network. */
+const NETWORK_ROW = Object.freeze({ kind: "neighbourhood", name: "Network", path: "" });
+
+/** Drive menu rows: the drives, Network, then the saved SFTP/SCP/FTP servers (connection manager order). */
 async function driveRows() {
   try {
     const [list, conns] = await Promise.all([invoke("servers_load"), invoke("list_connections")]);
-    return [...app.volumes, ...serverDrives(list.nodes, conns)];
+    return [...app.volumes, NETWORK_ROW, ...serverDrives(list.nodes, conns)];
   } catch (e) {
     console.error("fxfm: drive menu servers", e);
-    return app.volumes;
+    return [...app.volumes, NETWORK_ROW];
   }
 }
 
@@ -215,6 +219,7 @@ async function driveMenu(panel) {
     it.textContent = `${VOLUME_ICON[v.kind] ?? "💾"} ${v.name}`;
     if (v.smb) it.title = v.mounted ? `${v.path} (Delete: disconnect)` : "Not mounted: picking it mounts the share";
     if (v.kind === "server") it.title = v.connected ? "Connected" : "Not connected: picking it connects";
+    if (v === NETWORK_ROW) it.title = "Computers sharing files on the local network";
     it.addEventListener("mouseenter", () => paint(i));
     it.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -232,7 +237,8 @@ async function driveMenu(panel) {
   const choose = (i) => {
     close();
     setActive(panel.side);
-    if (rows[i].kind === "server") goServer(panel, rows[i]);
+    if (rows[i] === NETWORK_ROW) networkFlow(panel);
+    else if (rows[i].kind === "server") goServer(panel, rows[i]);
     else goDrive(panel, rows[i].path);
   };
   modal.onKey = (e) => {

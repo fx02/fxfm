@@ -38,7 +38,7 @@ import {
   iconKey,
 } from "./lib.mjs";
 
-export const VOLUME_ICON = { root: "💻", home: "🏠", volume: "💾", network: "🌐", server: "☁️" };
+export const VOLUME_ICON = { root: "💻", home: "🏠", volume: "💾", network: "🌐", neighbourhood: "🖥️", server: "☁️" };
 const UP = Object.freeze({ name: "..", isDir: true, up: true, size: 0, hidden: false });
 
 /** Finder icons by `iconKey`: a data URL, or "" when macOS gave none (emoji then). */

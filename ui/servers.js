@@ -6,6 +6,7 @@
 
 import { el, cycleIn } from "./dom.js";
 import {
+  IS_LINUX,
   CHMOD_NOT_IN_ARCHIVE,
   chmodStart,
   chmodSummary,
@@ -41,6 +42,7 @@ import {
   remoteArchives,
   remoteRoot,
   secretChanges,
+  savedSharesOn,
   serverNames,
   smbHostLabel,
   storageMasterPrompt,
@@ -50,7 +52,7 @@ import {
   validateServer,
   withModeBit,
 } from "./lib.mjs";
-import { dialog, message, popModal, pushModal } from "./dialogs.js";
+import { dialog, message, pickList, popModal, pushModal } from "./dialogs.js";
 
 /** {invoke, home, active(), other(), panels(), status(text), mods(), refreshVolumes()} from app.js. */
 let ctx = null;
@@ -412,7 +414,7 @@ function findServer(nodes, name) {
  * its local folder (unless `localDir` is false: picking a drive changes only its panel). Resolves with the server location, or null (cancelled, or the error was
  * shown). A saved SMB share is mounted by macOS instead, and the location is its local folder.
  */
-export async function connectFlow(request, { navigate = true, panel = null, localDir = true } = {}) {
+export async function connectFlow(request, { navigate = true, panel = null, localDir = true, timeoutMs = 0 } = {}) {
   const req = { save: false, ...request };
   // Never the URL itself: it may hold a password.
   const name = req.server ?? urlDisplayName(req.url);
@@ -431,8 +433,11 @@ export async function connectFlow(request, { navigate = true, panel = null, loca
       // Cancel stops waiting: a late SMB mount stays (macOS has it), a late server
       // connection is closed by the backend.
       let cancel = null;
+      let limit = 0;
       const cancelled = new Promise((resolve) => {
         cancel = () => resolve(CANCELLED);
+        // `timeoutMs`: an attempt without an answer by then is given up like a Cancel.
+        if (timeoutMs) limit = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
       });
       const done = busyNote(smb ? `Mounting ${name}…` : `Connecting to ${name}…`, cancel);
       // Each attempt has an id, so Cancel can tell the backend to drop its late result.
@@ -442,11 +447,23 @@ export async function connectFlow(request, { navigate = true, panel = null, loca
       try {
         reply = await Promise.race([call, cancelled]);
       } catch (e) {
+        clearTimeout(limit);
         done();
         await message("Connect", errText(e));
         return null;
       }
+      clearTimeout(limit);
       done();
+      if (reply === TIMED_OUT) {
+        ctx.invoke("connect_cancel", { attempt: req.attempt }).catch((e) => console.error("fxfm: connect_cancel", e));
+        const secs = Math.round(timeoutMs / 1000);
+        await message(
+          "Connect",
+          smb ? `${name} did not answer within ${secs} seconds. macOS may still mount it later.` : `${name} did not answer within ${secs} seconds.`,
+        );
+        if (smb) ctx.refreshVolumes?.();
+        return null;
+      }
       if (reply === CANCELLED) {
         // A late success then keeps no password and moves no panel (the mount itself stays).
         ctx.invoke("connect_cancel", { attempt: req.attempt }).catch((e) => console.error("fxfm: connect_cancel", e));
@@ -502,6 +519,9 @@ export async function connectFlow(request, { navigate = true, panel = null, loca
 
 /** Marks the busy note's Cancel in `connectFlow`. */
 const CANCELLED = Symbol("cancelled");
+const TIMED_OUT = Symbol("timed out");
+/** Drive menu → Network: how long a computer may take to answer (browse, mount). */
+const NETWORK_WAIT_MS = 10_000;
 
 /** Every saved server entry of the tree `nodes`, in order. */
 function allServers(nodes) {
@@ -514,6 +534,78 @@ function allServers(nodes) {
   };
   walk(nodes);
   return out;
+}
+
+/**
+ * Drive menu → Network (TC's network neighbourhood): the computers sharing files on the local
+ * network (Bonjour, and Windows over NetBIOS). A computer with saved shares offers them; a new
+ * share (or a computer without one) opens the connection editor filled in for it (user,
+ * Shares…), and the saved share is mounted in `panel`.
+ */
+export async function networkFlow(panel) {
+  let stop = null;
+  let limit = 0;
+  const stopped = new Promise((resolve) => {
+    stop = () => resolve(null);
+    limit = setTimeout(() => resolve(null), NETWORK_WAIT_MS);
+  });
+  const done = busyNote("Looking for computers that share files…", () => stop());
+  let hosts = [];
+  try {
+    hosts = (await Promise.race([ctx.invoke("smb_browse"), stopped])) ?? [];
+  } catch (e) {
+    console.error("fxfm: smb_browse", e);
+  } finally {
+    clearTimeout(limit);
+    done();
+  }
+  if (!hosts.length) {
+    await message("Network", "No computers sharing files answered on the local network.");
+    return null;
+  }
+  const i = await pickList({ title: "Network", text: "Computers sharing files on the local network:", items: hosts.map(smbHostLabel) });
+  if (i == null) return null;
+  const h = hosts[i];
+  let list;
+  try {
+    list = await ctx.invoke("servers_load");
+  } catch (e) {
+    await message("Network", errText(e));
+    return null;
+  }
+  const saved = savedSharesOn(allServers(list.nodes), h);
+  if (saved.length) {
+    const items = [...saved.map((e) => (e.share && e.share !== e.name ? `${e.name} (${e.share})` : e.name)), "New share…"];
+    const j = await pickList({ title: "Network", text: `Saved shares on ${h.name}:`, items });
+    if (j == null) return null;
+    if (j < saved.length) return connectFlow({ server: saved[j].name }, { panel, localDir: false, timeoutMs: NETWORK_WAIT_MS });
+  }
+  const names = serverNames(list.nodes);
+  const entry = {
+    ...newServerEntry(crypto.randomUUID()),
+    protocol: "smb",
+    port: 445,
+    host: h.host,
+    name: names.includes(h.name) ? duplicateName(h.name, names) : h.name,
+  };
+  const r = await editServer(entry, {
+    otherNames: names,
+    save: async (e) => {
+      const next = structuredClone(list);
+      next.nodes.push(e);
+      try {
+        await ctx.invoke("servers_save", { list: next });
+      } catch (err) {
+        return errText(err);
+      }
+      list = next;
+      ctx.refreshVolumes?.();
+      return null;
+    },
+  });
+  if (!r) return null;
+  await storeSecrets(r.entry, null, r.secret);
+  return connectFlow({ server: r.entry.name }, { panel, localDir: false, timeoutMs: NETWORK_WAIT_MS });
 }
 
 /**
@@ -992,6 +1084,8 @@ async function editServer(initial, { otherNames, save }) {
       f.user = textInput(initial.user);
       f.share = textInput(initial.share);
       // SMB: the shares the server lists for the entered user (smbutil view).
+      /** A password typed for Shares… ({user, secret}), asked once per editor. */
+      let sharesPassword = null;
       const listShares = smallButton("Shares…", async () => {
         const host = f.host.value.trim();
         if (!host) {
@@ -1000,25 +1094,46 @@ async function editServer(initial, { otherNames, save }) {
         }
         const user = f.user.value.trim();
         const kerberos = f.kerberos.checked;
+        const ask = async () => {
+          const s = await askSecret({ title: "Shares", text: `Password of ${user} on ${host}:` });
+          if (s) sharesPassword = { user, secret: s.secret };
+          return s?.secret ?? null;
+        };
         let password = null;
+        // The saved connection's own password (kept by the backend) serves its own user.
+        // Only for its own host and port too (the backend checks the same): never to another host.
+        const useSaved = Boolean(
+          initial.savePassword &&
+            initial.id &&
+            user === (initial.user ?? "").trim() &&
+            host.toLowerCase() === (initial.host ?? "").trim().toLowerCase() &&
+            (Number(f.port.value) || 445) === Number(initial.port),
+        );
         if (user && !kerberos) {
-          password = f.secret.disabled ? "" : f.secret.value;
-          if (!password) {
-            const s = await askSecret({ title: "Shares", text: `Password of ${user} on ${host}:` });
-            if (!s) return;
-            password = s.secret;
+          password = (f.secret.disabled ? "" : f.secret.value) || (sharesPassword?.user === user ? sharesPassword.secret : "");
+          if (!password && !useSaved && !(password = await ask())) return;
+        }
+        const port = Number(f.port.value) || 445;
+        const call = (pw) =>
+          ctx.invoke("smb_list_shares", { host, port, user, kerberos, password: pw || null, id: useSaved ? initial.id : null });
+        let shares;
+        for (let attempt = 0; ; attempt++) {
+          const done = busyNote(`Asking ${host} for its shares…`);
+          try {
+            shares = await call(password);
+            done();
+            break;
+          } catch (e) {
+            done();
+            // No saved password after all: ask once.
+            if (attempt === 0 && !password && user && !kerberos && errText(e) === "Enter the password") {
+              if (!(password = await ask())) return;
+              continue;
+            }
+            await message("Shares", errText(e));
+            return;
           }
         }
-        const done = busyNote(`Asking ${host} for its shares…`);
-        let shares;
-        try {
-          shares = await ctx.invoke("smb_list_shares", { host, port: Number(f.port.value) || 445, user, kerberos, password });
-        } catch (e) {
-          done();
-          await message("Shares", errText(e));
-          return;
-        }
-        done();
         if (!shares.length) {
           await message("Shares", `${host} lists no shares for ${user || "a guest"}.`);
           return;
@@ -1161,6 +1276,8 @@ const help = (mods) => [
 /** Size and maximized state of the Connect dialog, kept for the next Ctrl+F (this Mac only). */
 const CONNECT_LAYOUT_KEY = "fxfm.connectDialog";
 const CONNECT_MIN = { w: 480, h: 300 };
+/** First size of Connect to server: roomy, yet inside a 1024×768 screen's window. */
+const CONNECT_START = { w: 760, h: 560 };
 
 /**
  * Makes `box` (a dialog shown on its backdrop) a window inside the main window: dragged by
@@ -1168,7 +1285,7 @@ const CONNECT_MIN = { w: 480, h: 300 };
  * click on `title` or by `maxBtn`. Call after the box is in the page (its natural size is the
  * first size). The size and the maximized state are kept under `key`.
  */
-function windowed(box, title, maxBtn, key, min) {
+function windowed(box, title, maxBtn, key, min, fit = null, initial = null, shrinkBtn = null) {
   let saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(key) ?? "{}") ?? {};
@@ -1177,17 +1294,35 @@ function windowed(box, title, maxBtn, key, min) {
   }
   const natural = box.getBoundingClientRect();
   // Never smaller than its natural size: below it the buttons no longer fit.
-  min = { w: Math.max(min.w, natural.width), h: Math.max(min.h, natural.height) };
-  const w = Number(saved.w) || natural.width;
-  const h = Number(saved.h) || natural.height;
+  const base = { w: Math.max(min.w, natural.width), h: Math.max(min.h, natural.height) };
+  min = base;
+  // First time: `initial` (roomier than the natural size), then the size it was left at.
+  const w = Number(saved.w) || Math.max(natural.width, initial?.w ?? 0);
+  const h = Number(saved.h) || Math.max(natural.height, initial?.h ?? 0);
   let r = { x: (innerWidth - w) / 2, y: (innerHeight - h) / 2, w, h };
   let max = saved.max === true;
-  const apply = () => {
+  const place = () => {
     r = fitWindow(r, innerWidth, innerHeight, min);
     const g = max ? { x: 0, y: 0, w: innerWidth, h: innerHeight } : r;
     Object.assign(box.style, { left: `${g.x}px`, top: `${g.y}px`, width: `${g.w}px`, height: `${g.h}px` });
+  };
+  const apply = () => {
+    place();
+    // `fit` (the button column) shows all of it: the window grows by what it lacks, as far
+    // as the main window allows (a smaller one scrolls the column). The natural size measured
+    // at the start can be short of it (fonts still loading, a larger font size).
+    // The minimum is what the column needs now (with Disconnect hidden again, less).
+    if (fit && !max) {
+      const top = fit.getBoundingClientRect().top;
+      const shown = [...fit.children].filter((c) => c.offsetParent !== null);
+      const bottom = Math.max(top, ...shown.map((c) => c.getBoundingClientRect().bottom));
+      const content = bottom - top + fit.scrollTop + parseFloat(getComputedStyle(fit).paddingBottom || "0");
+      min = { ...base, h: Math.max(base.h, Math.ceil(box.offsetHeight - fit.clientHeight + content)) };
+      if (r.h < min.h) place();
+    }
     box.classList.toggle("max", max);
-    maxBtn.textContent = max ? "❐" : "□";
+    // macOS draws the window buttons as coloured dots (CSS), Linux as − □ ×.
+    maxBtn.textContent = IS_LINUX ? (max ? "❐" : "□") : "";
     maxBtn.title = max ? "Restore" : "Maximize";
   };
   const save = () => {
@@ -1221,16 +1356,27 @@ function windowed(box, title, maxBtn, key, min) {
     document.addEventListener("mouseup", up);
   };
   title.addEventListener("mousedown", (e) => {
-    if (e.target === maxBtn) return;
+    if (e.target.closest?.(".winctl")) return;
     track(e, (dx, dy) => {
       r.x += dx;
       r.y += dy;
     });
   });
   title.addEventListener("dblclick", (e) => {
-    if (e.target !== maxBtn) toggleMax();
+    if (!e.target.closest?.(".winctl")) toggleMax();
   });
   maxBtn.addEventListener("click", toggleMax);
+  // Shrink: out of maximized, else back to the first size, centred.
+  shrinkBtn?.addEventListener("click", () => {
+    if (max) max = false;
+    else {
+      const w = Math.max(natural.width, initial?.w ?? 0);
+      const h = Math.max(natural.height, initial?.h ?? 0);
+      r = { x: (innerWidth - w) / 2, y: (innerHeight - h) / 2, w, h };
+    }
+    apply();
+    save();
+  });
   for (const [cls, fx, fy] of [["rz-e", 1, 0], ["rz-s", 0, 1], ["rz-se", 1, 1]]) {
     const grip = el("div", `rz ${cls}`);
     grip.addEventListener("mousedown", (e) =>
@@ -1245,6 +1391,12 @@ function windowed(box, title, maxBtn, key, min) {
   addEventListener("resize", onResize);
   box.classList.add("win");
   apply();
+  document.fonts?.ready.then(() => box.isConnected && apply());
+  // A button shown later (Disconnect for a mounted share) makes the column taller.
+  if (fit) {
+    const watch = new MutationObserver(() => (box.isConnected ? apply() : watch.disconnect()));
+    watch.observe(fit, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "style", "class"] });
+  }
 }
 
 /** Folders the user closed in the tree (folder names from the root), for this run. */
@@ -1661,9 +1813,17 @@ export async function showConnect() {
   const main = el("div", "hotmain");
   main.append(left, side);
   const titleBar = el("div", "title", "Connect to server");
-  // A span, not a button: it stays out of the Tab order and of Enter.
-  const maxBtn = el("span", "winmax");
-  titleBar.append(maxBtn);
+  // Spans, not buttons: they stay out of the Tab order and of Enter. macOS: close, shrink,
+  // maximize on the left; Linux: shrink, maximize, close on the right.
+  const closeBtn = el("span", "winctl winclose", IS_LINUX ? "×" : "");
+  closeBtn.title = "Close";
+  closeBtn.addEventListener("click", () => close());
+  const shrinkBtn = el("span", "winctl winshrink", IS_LINUX ? "−" : "");
+  shrinkBtn.title = "Normal size";
+  const maxBtn = el("span", "winctl winmax");
+  const ctls = el("span", `winctls ${IS_LINUX ? "right" : "left"}`);
+  ctls.append(...(IS_LINUX ? [shrinkBtn, maxBtn, closeBtn] : [closeBtn, shrinkBtn, maxBtn]));
+  titleBar.append(ctls);
   box.append(titleBar, main);
   backdrop.append(box);
 
@@ -1714,6 +1874,6 @@ export async function showConnect() {
   await readMounts();
   render();
   pushModal(modal);
-  windowed(box, titleBar, maxBtn, CONNECT_LAYOUT_KEY, CONNECT_MIN);
+  windowed(box, titleBar, maxBtn, CONNECT_LAYOUT_KEY, CONNECT_MIN, side, CONNECT_START, shrinkBtn);
   list.focus();
 }
