@@ -83,6 +83,13 @@ fn mode_of(md: &fs::Metadata) -> u32 {
 
 /// Lists `path` (without `.` and `..`), sorted with `sort_entries`.
 pub fn list_dir(path: &Path) -> Result<Vec<Entry>, ListError> {
+    let mut out = list_dir_unsorted(path)?;
+    sort_entries(&mut out);
+    Ok(out)
+}
+
+/// Lists `path` (without `.` and `..`) in the order the file system gives (TC's "Unsorted").
+pub fn list_dir_unsorted(path: &Path) -> Result<Vec<Entry>, ListError> {
     let rd = fs::read_dir(path).map_err(|e| map_err(&e, path))?;
     let mut out = Vec::new();
     for de in rd {
@@ -122,7 +129,6 @@ pub fn list_dir(path: &Path) -> Result<Vec<Entry>, ListError> {
             name,
         });
     }
-    sort_entries(&mut out);
     Ok(out)
 }
 
@@ -158,6 +164,10 @@ mod tests {
         assert_eq!(names(&v), ["A", "b", ".hidden", "c.txt"]);
         assert!(v[2].hidden);
         assert!(!v[3].hidden);
+        // The unsorted listing (TC's Unsorted, sorted by the panel) has the same entries.
+        let mut u = list_dir_unsorted(d.path()).unwrap();
+        sort_entries(&mut u);
+        assert_eq!(u, v);
     }
 
     #[test]

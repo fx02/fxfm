@@ -6,6 +6,7 @@ mod branchview;
 mod clipboard;
 mod commands;
 mod dirsync;
+mod dirwatch;
 mod dragdrop;
 mod editwatch;
 mod fnkey;
@@ -43,6 +44,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(state::AppState::load())
+        .manage(dirwatch::PanelWatch::default())
         .setup(|app| {
             let state = app.state::<state::AppState>();
             let _ = state.handle.set(app.handle().clone());
@@ -64,6 +66,7 @@ fn main() {
             quit::quit_app,
             stats::app_stats,
             commands::list_dir,
+            dirwatch::watch_panel_folder,
             commands::list_volumes,
             commands::nearest_existing,
             commands::paths_exist,

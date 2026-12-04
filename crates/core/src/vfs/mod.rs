@@ -20,7 +20,7 @@ use crate::archive::{
     list_inner, split_location, stat_key, ArchiveError, ArchiveIndex, ArchiveKind, ArchiveLoc,
     IndexCache,
 };
-use crate::listing::{list_dir, sort_entries, Entry, ListError};
+use crate::listing::{list_dir, list_dir_unsorted, sort_entries, Entry, ListError};
 use crate::ops::{
     self, ConflictAnswer, ConflictInfo, ErrorAnswer, OpError, OpObserver, OpSummary, Progress,
 };
@@ -429,6 +429,15 @@ fn join_inner(a: &ArchiveLoc, inner: &str) -> String {
 
 fn parent_inner(inner: &str) -> &str {
     inner.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+/// Like `list`, but a local folder comes in the file system's own order (TC's "Unsorted";
+/// the panel sorts it). Archives and servers are listed by name as before.
+pub fn list_unsorted(ctx: &Ctx, loc: &str) -> Result<Vec<Entry>, ListError> {
+    match parse(loc) {
+        Loc::Local(p) => list_dir_unsorted(&p),
+        _ => list(ctx, loc),
+    }
 }
 
 pub fn list(ctx: &Ctx, loc: &str) -> Result<Vec<Entry>, ListError> {

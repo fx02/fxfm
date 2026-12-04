@@ -40,6 +40,9 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - Drag out starts a GTK drag from the page's mouse press; on Wayland a drag without a fresh event may not start.
 
 ## Done
+- **Automatic refresh** (2026-12-04): each panel's local folder is watched (FSEvents / inotify); changes made by other programs appear without Ctrl+R.
+- **Sorting as in TC** (2026-12-03): Show menu and Ctrl+F3…F7 sort each panel by name, extension, date/time, size or not at all, Reverse order turns it round; sort tabs above the list; kept per panel in the session.
+- **F3 image details** (2026-12-03): the viewer's status line shows the path, pixel size, file size and creation date.
 - **Network in the drive menu, disk images hidden** (2026-11-29): Alt+F1/F2 → Network lists the computers sharing files (Bonjour, NetBIOS) and mounts a saved or new share; mounted disk images (.dmg, .iso, loop devices) are no longer drives.
 - **Statistics, operations list, Find text options** (2026-11-28): Help → Statistics… (memory and CPU of fxfm and its WebKit processes, the index, the operations, uptime); Commands → Background operations… (TC's background transfer manager: running and queued operations, Show / Cancel / Remove / Up / Down; also a click on the strip); Find files text options Whole words, UTF-16 and NOT containing.
 - **Linux packages** (2026-11-28): Debian packages for amd64 and arm64 (Docker build, scripts/build-linux.sh) with Linux equivalents of the macOS parts (see docs/superpowers/plans/2026-11-27-linux-port.md and MANUAL "Linux").

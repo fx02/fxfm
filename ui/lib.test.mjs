@@ -2686,3 +2686,40 @@ test("savedSharesOn finds the saved SMB connections of a network computer", asyn
   assert.deepEqual(names({ name: "KODI", host: "KODI", address: "10.0.0.5" }), ["pub", "f"]);
   assert.deepEqual(names({ name: "none", host: "none.local", address: null }), []);
 });
+
+test("imageStatus shows path, pixel size, file size and creation date", async () => {
+  const { imageStatus } = await import("./lib.mjs");
+  const base = { path: "/p/a.png", size: 2_516_582, created: 1_764_756_000, modified: 1_764_759_600 };
+  assert.equal(imageStatus({ ...base, width: 1920, height: 1080 }, "UTC"), "/p/a.png · 1920 × 1080 px · 2.4 MB · Created 03.12.2025 10:00");
+  // Before the image has loaded: no dimensions yet.
+  assert.equal(imageStatus(base, "UTC"), "/p/a.png · 2.4 MB · Created 03.12.2025 10:00");
+  // No creation time from the file system: the last change instead.
+  assert.equal(imageStatus({ ...base, created: null, width: 2, height: 3 }, "UTC"), "/p/a.png · 2 × 3 px · 2.4 MB · Modified 03.12.2025 11:00");
+  assert.equal(imageStatus({ path: "/p/b.png" }), "/p/b.png");
+});
+
+test("panel sorts: TC modes, folders first, first direction and reversing", async () => {
+  const { sortPanelEntries, nextPanelSort, panelSort, sortExt } = await import("./lib.mjs");
+  const f = (name, size, mtime) => ({ name, size, mtime, isDir: false });
+  const d = (name, mtime = 0) => ({ name, size: 0, mtime, isDir: true });
+  const list = [f("b.txt", 30, 3), d("Zed", 9), f("a.zip", 10, 5), f(".rc", 20, 1), d("alpha", 1), f("C.txt", 20, 4)];
+  const names = (s, sizes) => sortPanelEntries(list, s, sizes).map((e) => e.name);
+  assert.deepEqual(names({ by: "name", desc: false }), ["alpha", "Zed", ".rc", "a.zip", "b.txt", "C.txt"]);
+  assert.deepEqual(names({ by: "name", desc: true }), ["Zed", "alpha", "C.txt", "b.txt", "a.zip", ".rc"]);
+  assert.deepEqual(names({ by: "ext", desc: false }), ["alpha", "Zed", ".rc", "b.txt", "C.txt", "a.zip"]);
+  assert.deepEqual(names({ by: "size", desc: true }), ["alpha", "Zed", "b.txt", ".rc", "C.txt", "a.zip"]);
+  assert.deepEqual(names({ by: "size", desc: true }, new Map([["Zed", 5]])), ["Zed", "alpha", "b.txt", ".rc", "C.txt", "a.zip"]);
+  assert.deepEqual(names({ by: "date", desc: true }), ["Zed", "alpha", "a.zip", "C.txt", "b.txt", ".rc"]);
+  assert.deepEqual(names({ by: "none", desc: false }), ["Zed", "alpha", "b.txt", "a.zip", ".rc", "C.txt"]);
+  assert.deepEqual(names({ by: "none", desc: true }), ["alpha", "Zed", "C.txt", ".rc", "a.zip", "b.txt"]);
+  assert.deepEqual(nextPanelSort({ by: "name", desc: false }, "date"), { by: "date", desc: true });
+  assert.deepEqual(nextPanelSort({ by: "date", desc: true }, "date"), { by: "date", desc: false });
+  assert.deepEqual(nextPanelSort({ by: "date", desc: true }, "size"), { by: "size", desc: true });
+  assert.deepEqual(nextPanelSort({ by: "size", desc: true }, "name"), { by: "name", desc: false });
+  assert.deepEqual(panelSort(null), { by: "name", desc: false });
+  assert.deepEqual(panelSort({ by: "bogus" }), { by: "name", desc: false });
+  assert.deepEqual(panelSort({ by: "ext", desc: true }), { by: "ext", desc: true });
+  assert.equal(sortExt("archive.tar.gz"), "gz");
+  assert.equal(sortExt(".bashrc"), "");
+  assert.equal(sortExt("README"), "");
+});

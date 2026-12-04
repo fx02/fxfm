@@ -198,10 +198,17 @@ pub async fn list_dir(
     app: AppHandle,
     state: State<'_, AppState>,
     location: String,
+    unsorted: Option<bool>,
 ) -> Result<Vec<Entry>, ListError> {
     let loc = location.clone();
     let ctx = state.vfs.clone();
-    blocking(move || watch(&app, &ctx, || vfs::list(&ctx, &location)))
+    // The panels sort themselves (TC sort modes): they ask for the file system's order.
+    let list = if unsorted == Some(true) {
+        vfs::list_unsorted
+    } else {
+        vfs::list
+    };
+    blocking(move || watch(&app, &ctx, || list(&ctx, &location)))
         .await
         .unwrap_or(Err(ListError::Io(loc)))
 }
@@ -684,8 +691,20 @@ pub async fn open_viewer(
     // The viewer maps Alt/Ctrl like the main window (as of opening).
     let mods = serde_json::to_value(lock(&state.settings).modifiers).map_err(|e| e.to_string())?;
     let key = |k: &str| mods[k].as_str().unwrap_or_default().to_string();
+    // A copy (from an archive or a server) shows its original location; `from` tells the
+    // viewer which of the copy's file times still mean something.
+    let copy = if !needs_copy(&path) {
+        String::new()
+    } else {
+        let from = if parse_remote(&path).is_some() {
+            "server"
+        } else {
+            "archive"
+        };
+        format!("&shown={}&from={from}", url_encode(&path))
+    };
     let url = format!(
-        "viewer.html?path={}&alt={}&ctrl={}",
+        "viewer.html?path={}&alt={}&ctrl={}{copy}",
         url_encode(&path_string(&local)),
         key("alt"),
         key("ctrl")

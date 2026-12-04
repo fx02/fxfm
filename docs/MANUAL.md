@@ -147,6 +147,19 @@ Archives open as folders. Supported formats: `.zip`, `.tar`, `.tgz` / `.tar.gz`,
 
 Configuration → Options → View → **Font** sets the font of the panel lists and status lines: any fixed-pitch (monospace) font family installed on the Mac (default **Menlo**), so names, sizes and dates stay in straight columns, or *System (proportional)*. The size is set next to it. Dialogs and menus keep the system font.
 
+## Sorting
+
+As in Total Commander's Show menu, each panel has its own sort, kept between sessions:
+
+- **Name** (`Ctrl+F3`), **Extension** (`Ctrl+F4`), **Date/time** (`Ctrl+F5`, newest first), **Size** (`Ctrl+F6`, largest first), **Unsorted** (`Ctrl+F7`, the order the file system lists the folder in; archives and servers are listed by name) and **Reverse order** (Show menu).
+- The tabs above the list (**Name · Ext · Size · Date**) show the current sort with ▲/▼; clicking one sorts by it, clicking it again (or the same `Ctrl+F` key) reverses it.
+- Folders always stay above files. When sorting by size, folders count only after their size is known (Space on a folder, or marking it); until then they stay together, by name.
+- Swapping the panels (`Ctrl+U`) swaps their sorts too. The tabs can be turned off in Configuration → Options → View (*Show sort tabs*); the keys and the Show menu keep working.
+
+## Automatic refresh
+
+As in Total Commander, a panel showing a local folder follows changes made by other programs: a file created, renamed, deleted or written there shows up within about a second, with the cursor and the marks kept. Only the shown folder itself is watched (not its subfolders). Archives and servers still need **Ctrl+R**, and so do changes other computers make on a network share (the Mac is not told about them). While a name is being edited in the panel, the refresh waits until the edit ends.
+
 ## Quick filter (Ctrl+S) and folder history
 
 - **Ctrl+S** opens a filter box above the panel's status line: the list shows only the names that contain the typed text, or that match a mask with `*`/`?` (several masks split by `;`, e.g. `*.pdf;*.docx`); the box shows how many items are left. **Enter**, **Tab**, **Up**/**Down** go back to the list and keep the filter; **Escape** clears it. Moving to another folder clears it too. Hidden items lose their marks, so no command acts on what is not shown.
@@ -231,6 +244,10 @@ A connection of the protocol **SMB (network share)** is a mapped network drive. 
 - **Every saved share is a drive**: it is listed after the volumes in the drive menu (Alt+F1 / Alt+F2) and the drive bar (🌐 name), in the order of the server list. A mounted share is shown once, under its name, with its free space; picking an unmounted one mounts it. A share mounted under another name of the same server (an IP address or an alias that resolves to the same address) counts as mounted.
 - **Disconnect**: the button in Ctrl+F for a mounted share, **Ctrl+Shift+F** while the active panel is on it, or **Delete** on it in the drive menu, runs `diskutil unmount` (never forced). If a file on the share is still open, diskutil's message is shown and the share stays mounted. Panels on the share go to the home folder.
 
+## F3 image view
+
+F3 on an image (png, jpg, gif, webp, bmp, tiff, heic, svg) shows it in a viewer window. Its status line gives the path, the size in pixels, the file size and the creation date, e.g. `/Users/me/Pictures/a.png · 1920 × 1080 px · 2.4 MB · Created 03.12.2026 10:15`. Where the file system keeps no creation date (some Linux file systems) the last change is shown instead. An image from an archive shows its location in the archive and the entry's last change (archives keep no creation date); one from a server shows no date, since the downloaded copy's times are its own.
+
 ## F3 audio preview
 
 F3 on an audio file plays it immediately, in the main window; focus stays in the panel. The bar above the F-keys shows the name, `m:ss / m:ss` and the codec; clicking the bar seeks to that position. The ⏸ button pauses and ▶ goes on from the same place; the slider sets the volume (kept for the next start). F3 on the same file or Esc stops it. It also works in archives and on servers. Formats: wav (PCM, float, A-law, μ-law, ADPCM, GSM 6.10), mp3, flac, ogg, opus, m4a, aiff.
@@ -266,7 +283,7 @@ Configuration → Options → *Colors* works like TC's Configuration → Color p
 - **Panel widths**: drag the bar between the two panels to give one more room (from 10/90 to 90/10, as in TC); a double click on it returns to 50/50, and a right click offers 20/80 to 80/20 in steps of ten. The split is kept for the next start.
 - **Dark mode**: the menus, dialogs and window chrome follow the macOS appearance (light or dark); the panel colors are set in Configuration → Options → Colors.
 - **Icons**: Configuration → Options → View → *Icons* chooses the row icons: *Finder* (default) uses the icons macOS shows in Finder — the folder icon, each file type's icon and an application's own icon — with the special folders (Desktop, Documents, Downloads, Applications, Library, the home folder…) in their own Finder icons and, under *Folder icon*, a choice of macOS's own folder icons for the other folders (Smart, Burn, Group, System, Library, Developer… and one-color sidebar glyphs drawn in the panel's font color; they are read from the Mac, not shipped with fxfm); *Classic* fxfm's own drawn icons with yellow folders (TC style), *Outline* the same shapes as plain lines in the panel's font color, and *Emoji* the older emoji icons.
-- **What the window shows**: Configuration → Options → View turns on or off the command line, the function key bar, the drive button bar (off by default; the drive dropdown and Alt+F1 / Alt+F2 stay), each panel's header (drive dropdown, free space, path) and each panel's status line. With all of them off only the file lists are left; Alt+F1 / Alt+F2 then opens the drive menu at the panel's corner, and quick search still shows its box while typing.
+- **What the window shows**: Configuration → Options → View turns on or off the command line, the function key bar, the drive button bar (off by default; the drive dropdown and Alt+F1 / Alt+F2 stay), each panel's header (drive dropdown, free space, path), the sort tabs and each panel's status line. With all of them off only the file lists are left; Alt+F1 / Alt+F2 then opens the drive menu at the panel's corner, and quick search still shows its box while typing.
 - **Trash (F8)**: fxfm moves items to the Trash via `NSFileManager`, not via Finder. It is faster and does not need Automation permission, but Finder's "Put Back" does not work for items deleted by fxfm. A network share (SMB, AFP, NFS, WebDAV) has no Trash: F8 there deletes permanently, and the question says so before anything happens (in a search results list it counts the items on a share).
 - **PDF in the F3 viewer**: the PDF is shown in an iframe via the asset protocol, with an "Open in Quick Look" button always visible next to it. Whether WKWebView really renders the PDF in the iframe has not yet been checked by hand; if not, Quick Look is the fallback.
 - **Full Disk Access**: for some folders (Mail, Messages, Safari…) you need to enable fxfm in System Settings → Privacy & Security → Full Disk Access. fxfm explains this the first time it hits a denial.
@@ -327,6 +344,12 @@ The table is generated from the command registry (`COMMANDS` in `crates/core/src
 | Show | Right drive | `Alt+F2` |
 | Show | Refresh | `Ctrl+R` |
 | Show | Show hidden files | `F1`, `Ctrl+H` |
+| Show | Sort by name | `Ctrl+F3` |
+| Show | Sort by extension | `Ctrl+F4` |
+| Show | Sort by date/time | `Ctrl+F5` |
+| Show | Sort by size | `Ctrl+F6` |
+| Show | Unsorted | `Ctrl+F7` |
+| Show | Reverse order | — |
 | Commands | Command line | `Ctrl+Enter` |
 | Configuration | Keyboard… | — |
 | Configuration | Options… | — |

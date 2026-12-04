@@ -30,6 +30,11 @@ pub enum ViewContent {
     #[serde(rename_all = "camelCase")]
     Image {
         mime: String,
+        /// Size of the file in bytes, its creation and last change (Unix seconds); None
+        /// when the file system does not tell (no creation time on some Linux file systems).
+        size: Option<u64>,
+        created: Option<i64>,
+        modified: Option<i64>,
     },
     Pdf,
     #[serde(rename_all = "camelCase")]
@@ -77,8 +82,17 @@ pub fn read_for_view(path: &Path) -> io::Result<ViewContent> {
         .map(|e| e.to_lowercase())
         .unwrap_or_default();
     if let Some(mime) = image_mime(&ext) {
+        let meta = std::fs::metadata(path).ok();
+        let secs = |t: io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+        };
         return Ok(ViewContent::Image {
             mime: mime.to_string(),
+            size: meta.as_ref().map(|m| m.len()),
+            created: meta.as_ref().and_then(|m| secs(m.created())),
+            modified: meta.as_ref().and_then(|m| secs(m.modified())),
         });
     }
     // Only a real PDF goes to the PDF view (a page in the viewer): a file merely named .pdf
@@ -311,23 +325,55 @@ mod tests {
         assert_eq!(
             read_for_view(p).unwrap(),
             ViewContent::Image {
-                mime: "image/png".into()
+                mime: "image/png".into(),
+                size: None,
+                created: None,
+                modified: None,
             }
         );
         let p = Path::new("/nonexistent/x.jpg");
         assert_eq!(
             read_for_view(p).unwrap(),
             ViewContent::Image {
-                mime: "image/jpeg".into()
+                mime: "image/jpeg".into(),
+                size: None,
+                created: None,
+                modified: None,
             }
         );
         let p = Path::new("/nonexistent/x.svg");
         assert_eq!(
             read_for_view(p).unwrap(),
             ViewContent::Image {
-                mime: "image/svg+xml".into()
+                mime: "image/svg+xml".into(),
+                size: None,
+                created: None,
+                modified: None,
             }
         );
+    }
+
+    /// An image that exists comes with its size and times (for the viewer's status line).
+    #[test]
+    fn an_image_comes_with_its_size_and_times() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.png");
+        std::fs::write(&p, b"0123456789").unwrap();
+        let ViewContent::Image {
+            size,
+            created,
+            modified,
+            ..
+        } = read_for_view(&p).unwrap()
+        else {
+            panic!("not an image");
+        };
+        assert_eq!(size, Some(10));
+        assert!(modified.is_some_and(|m| m > 1_600_000_000));
+        // Creation time: always on macOS, on Linux when the file system keeps it.
+        if cfg!(target_os = "macos") {
+            assert!(created.is_some());
+        }
     }
 
     /// Only a file that is a PDF is rendered as one: HTML named `.pdf` would run in the viewer.

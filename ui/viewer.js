@@ -1,11 +1,14 @@
 // F3 viewer window: text / image / PDF / hex.
-import { formatViewStatus, hexLines, groupThousands, modifierMap, setFnHeld, tcModifiers } from "./lib.mjs";
+import { formatViewStatus, hexLines, imageStatus, groupThousands, modifierMap, setFnHeld, tcModifiers } from "./lib.mjs";
 
 const T = window.__TAURI__;
 const invoke = T.core.invoke;
 const win = T.window.getCurrentWindow();
 const query = new URLSearchParams(location.search);
 const path = query.get("path") ?? "";
+/** A copy from an archive or a server: its original location and where it came from. */
+const shown = query.get("shown") ?? path;
+const from = query.get("from");
 /** Which Mac keys act as TC's Alt and Ctrl: as of opening (`open_viewer` passes them), then
  * whatever Configuration → Keyboard sets (`keys://modifiers` from the main window). */
 let mods = modifierMap({ modifiers: { alt: query.get("alt"), ctrl: query.get("ctrl") } });
@@ -53,14 +56,24 @@ function showHex(c) {
   setStatus(`Hex · ${groupThousands(c.total)} bytes${shown}`);
 }
 
-function showImage() {
+function showImage(c) {
   isText = false;
   const img = document.createElement("img");
   img.className = "vimage";
+  // A copy was created by fxfm just now: no creation date. An archive keeps the entry's last
+  // change on extracting; a server download does not, so it shows no date.
+  const info = {
+    path: shown,
+    size: c.size,
+    created: from ? null : c.created,
+    modified: from === "server" ? null : c.modified,
+  };
+  // The pixel size is known once the image has loaded.
+  img.addEventListener("load", () => setStatus(imageStatus({ ...info, width: img.naturalWidth, height: img.naturalHeight })));
+  img.addEventListener("error", () => setStatus(`${shown} · Cannot load image`));
   img.src = T.core.convertFileSrc(path);
-  img.addEventListener("error", () => setStatus("Cannot load image"));
   bodyEl.replaceChildren(img);
-  setStatus(path);
+  setStatus(imageStatus(info));
 }
 
 function showPdf() {
@@ -82,7 +95,7 @@ function showPdf() {
 function render(c) {
   switch (c.kind) {
     case "text": return showText(c);
-    case "image": return showImage();
+    case "image": return showImage(c);
     case "pdf": return showPdf();
     case "hex": return showHex(c);
     default: setStatus(`Unsupported content: ${c.kind}`);

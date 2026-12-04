@@ -472,6 +472,7 @@ export function configureOptions() {
   };
   const drive = check(work.showDriveBar === true, "Show drive button bar");
   const head = check(work.showPanelHeader !== false, "Show panel header (drive list, free space, path)");
+  const sortTabs = check(work.showSortTabs !== false, "Show sort tabs (Name, Ext, Size, Date)");
   const foot = check(work.showPanelFooter !== false, "Show panel status line");
   const fkeys = check(work.showFkeyBar !== false, "Show function key bar");
   const iconSel = el("select");
@@ -513,7 +514,7 @@ export function configureOptions() {
   };
   iconSel.addEventListener("change", syncFolder);
   syncFolder();
-  view.append(line(familyLabel), line(fontLabel), line(iconLabel), line(folderLabel), line(cmdLabel), line(fkeys.label), line(drive.label), line(head.label), line(foot.label));
+  view.append(line(familyLabel), line(fontLabel), line(iconLabel), line(folderLabel), line(cmdLabel), line(fkeys.label), line(drive.label), line(head.label), line(sortTabs.label), line(foot.label));
 
   // Right-click menu: every item can be switched off.
   const menu = section("Right-click menu");
@@ -795,6 +796,7 @@ export function configureOptions() {
     work.fontFamily = family.value;
     work.folderIcon = folderSel.value;
     work.showPanelHeader = head.box.checked;
+    work.showSortTabs = sortTabs.box.checked;
     work.showPanelFooter = foot.box.checked;
     work.showFkeyBar = fkeys.box.checked;
     work.contextMenuOff = menuChecks.filter((m) => !m.box.checked).map((m) => m.id);

@@ -144,6 +144,31 @@ body.splitting, body.splitting * { cursor: col-resize !important; user-select: n
 
 .cur.active { background: var(--active); color: #fff; }
 
+/* TC sort tabs above the list: the current mode is pressed, with its direction. */
+.sorttabs {
+  display: flex;
+  font-size: calc(var(--font-size) * 0.82);
+  border: 1px solid var(--border);
+  border-top: none;
+  background: var(--field);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sorttab {
+  flex: 1;
+  padding: 0 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  cursor: default;
+}
+.sorttab:first-child { flex: 3; }
+.sorttab:last-child { border-right: none; }
+.sorttab:hover { background: var(--c-background); }
+.sorttab.on { font-weight: 600; }
+.sorttab.on::after { content: " " attr(data-arrow); }
+.sorttabs.unsorted { font-style: italic; }
+
 .list, .status, .cur {
   font-family: var(--list-font, inherit);
 }
@@ -259,6 +284,7 @@ body.dragging, body.dragging * { cursor: copy !important; }
 .cmd.off { display: none; }
 body.nodrives .drives { display: none; }
 body.nohead .pathrow, body.nohead .cur { display: none; }
+body.nosorttabs .sorttabs { display: none; }
 body.nofkeys .fkeys { display: none; }
 /* Without the status line the row takes no space; the quick search box (above it) still shows. */
 body.nofoot .status { height: 0; min-height: 0; padding: 0; overflow: visible; border: 0; }

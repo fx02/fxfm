@@ -39,6 +39,7 @@ import {
   SEARCH_LOCATION,
   seekSeconds,
   sessionLocation,
+  panelSort,
   textEditKey,
   diskFor,
   driveTarget,
@@ -480,8 +481,20 @@ export const handlers = {
       left.clearMarks();
       right.clearMarks();
     }
+    // As in TC, each panel's sort goes with its contents.
+    [left.sort, right.sort] = [right.sort, left.sort];
     left.go(r.location, r.cursor);
     right.go(l.location, l.cursor);
+    scheduleSave();
+  },
+  cm_sort_by_name: () => activePanel().sortBy("name"),
+  cm_sort_by_ext: () => activePanel().sortBy("ext"),
+  cm_sort_by_date: () => activePanel().sortBy("date"),
+  cm_sort_by_size: () => activePanel().sortBy("size"),
+  cm_unsorted: () => activePanel().sortBy("none"),
+  cm_reverse_order: () => {
+    const p = activePanel();
+    p.setSort({ ...p.sort, desc: !p.sort.desc });
   },
   cm_toggle_hidden: () => {
     app.showHidden = !app.showHidden;
@@ -1038,6 +1051,8 @@ function sessionState() {
     window: app.geom,
     showHidden: app.showHidden,
     split: app.split,
+    sortLeft: app.panels.left.sort,
+    sortRight: app.panels.right.sort,
   };
 }
 
@@ -1252,6 +1267,7 @@ function applySettings(s) {
   document.getElementById("cmdline").classList.toggle("off", !s.showCommandLine);
   document.body.classList.toggle("nodrives", s.showDriveBar !== true);
   document.body.classList.toggle("nohead", s.showPanelHeader === false);
+  document.body.classList.toggle("nosorttabs", s.showSortTabs === false);
   document.body.classList.toggle("nofoot", s.showPanelFooter === false);
   document.body.classList.toggle("nofkeys", s.showFkeyBar === false);
   // F-key bar entries with a modifier show the Mac keys in use.
@@ -1265,10 +1281,47 @@ function updatePrompt() {
   document.getElementById("prompt").textContent = `${displayLocation(workFolder(activePanel()), remoteArchives)}>`;
 }
 
+/** Tells the backend which local folder panel `p` shows, so outside changes refresh it. */
+function watchFolder(p) {
+  const location = isSearchLocation(p.location) ? null : p.location;
+  invoke("watch_panel_folder", { side: p.side, location }).catch((e) => console.error("fxfm: watch", e));
+}
+
+const FOLDER_SETTLE_MS = 300;
+/** A folder that keeps changing (a growing log) is still re-listed this often. */
+const FOLDER_MAX_WAIT_MS = 2000;
+const folderTimers = new Map();
+
+/**
+ * Re-lists `p` once its folder was quiet for FOLDER_SETTLE_MS (at the latest after
+ * FOLDER_MAX_WAIT_MS); waits while a name is being edited in it.
+ */
+function folderChanged(p) {
+  const t = folderTimers.get(p);
+  const first = t?.first ?? Date.now();
+  clearTimeout(t?.id);
+  const wait = Math.max(0, Math.min(FOLDER_SETTLE_MS, first + FOLDER_MAX_WAIT_MS - Date.now()));
+  const id = setTimeout(() => {
+    if (p.root.querySelector("input.rename")) {
+      folderTimers.delete(p);
+      return folderChanged(p);
+    }
+    folderTimers.delete(p);
+    // A note in the status line ("Packed …", "Undone: …") outlives the re-list.
+    const { message, location } = p;
+    p.refresh()
+      .then(() => {
+        if (message && p.message == null && p.location === location) p.setMessage(message);
+      })
+      .catch((e) => console.error("fxfm: refresh", e));
+  }, wait);
+  folderTimers.set(p, { id, first });
+}
+
 function makePanel(side) {
   return new Panel(document.getElementById(side), side, {
     // The results list (SEARCH_LOCATION) is listed from `app.results`, never by `list_dir`.
-    listDir: (location) => (isSearchLocation(location) ? resultsListing(side) : invoke("list_dir", { location })),
+    listDir: (location) => (isSearchLocation(location) ? resultsListing(side) : invoke("list_dir", { location, unsorted: true })),
     nearest: (location) => invoke("nearest_existing", { location }),
     icons: (keys) => invoke("file_icons", { keys }),
     dirSize: (location, panel) => invoke("dir_size", { location, panel }),
@@ -1292,10 +1345,12 @@ function makePanel(side) {
       const root = remoteRoot(p.location);
       if (root) lastOnDisk.set(root, p.location);
       if (p.side === app.activeSide) updatePrompt();
+      watchFolder(p);
       refreshVolumes();
       scheduleSave();
     },
     onCursorMoved: () => scheduleSave(),
+    onSortChanged: () => scheduleSave(),
     onError: onPanelError,
     onDriveMenu: (p) => driveMenu(p),
     onDrive: (p, path) => goDrive(p, path),
@@ -1366,6 +1421,8 @@ async function main() {
 
   app.panels.left = makePanel("left");
   app.panels.right = makePanel("right");
+  app.panels.left.sort = panelSort(boot.session.sortLeft);
+  app.panels.right.sort = panelSort(boot.session.sortRight);
   applySettings(app.settings);
   for (const s of ["left", "right"]) app.panels[s].setActive(s === app.activeSide);
 
@@ -1521,6 +1578,11 @@ async function main() {
   // The Find files window listens to search:// and volumes:// itself.
   await initSearchHost(searchCtx());
   await T.event.listen("search://status", (ev) => optionsSearchStatus(ev.payload));
+  // Another program changed a shown folder: re-list it (as TC does), once things settle.
+  await T.event.listen("folder://changed", (ev) => {
+    for (const p of Object.values(app.panels)) if (p.location === ev.payload.path) folderChanged(p);
+  });
+  for (const p of Object.values(app.panels)) watchFolder(p);
   await T.event.listen("volumes://changed", async (ev) => {
     optionsSearchReload();
     // A share mounted or unmounted: its drive changes with the volume list.

@@ -222,6 +222,8 @@ pub struct Settings {
     pub show_drive_bar: bool,
     /// Each panel's header: drive dropdown, free space and the path line.
     pub show_panel_header: bool,
+    /// The sort tabs above each panel's list (Name, Ext, Size, Date).
+    pub show_sort_tabs: bool,
     /// Each panel's status line (the quick search box still shows while typing).
     pub show_panel_footer: bool,
     /// The F-key bar at the bottom of the window.
@@ -319,6 +321,7 @@ impl Default for Settings {
             show_command_line: true,
             show_drive_bar: false,
             show_panel_header: true,
+            show_sort_tabs: true,
             show_panel_footer: true,
             show_fkey_bar: true,
             font_size: 17,
@@ -375,6 +378,18 @@ pub struct SessionState {
     pub show_hidden: Option<bool>,
     /// The left panel's share of the width (the splitter between the panels); None: 50/50.
     pub split: Option<f64>,
+    /// Each panel's sort (TC's Show menu); None: by name, A→Z.
+    pub sort_left: Option<PanelSort>,
+    pub sort_right: Option<PanelSort>,
+}
+
+/// A panel's TC sort: `by` is name, ext, size, date or none (checked by the UI, so a mode
+/// from a newer version cannot break loading the session).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PanelSort {
+    pub by: String,
+    pub desc: bool,
 }
 
 /// Resolve a saved panel location to a directory that exists now.
@@ -533,6 +548,26 @@ mod tests {
     }
 
     #[test]
+    fn session_keeps_panel_sorts() {
+        let s: SessionState = serde_json::from_str(
+            r#"{"sortLeft": {"by": "date", "desc": true}, "sortRight": {"by": "colour"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.sort_left,
+            Some(PanelSort {
+                by: "date".into(),
+                desc: true
+            })
+        );
+        assert_eq!(s.sort_right.as_ref().unwrap().by, "colour");
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["sortLeft"]["by"], "date");
+        let old: SessionState = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.sort_left, None);
+    }
+
+    #[test]
     fn session_roundtrip_json() {
         let s = SessionState {
             left: Some(PanelState {
@@ -549,6 +584,8 @@ mod tests {
             }),
             show_hidden: Some(false),
             split: Some(0.25),
+            sort_left: None,
+            sort_right: None,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"cursorName\""));
@@ -601,7 +638,7 @@ mod tests {
         assert!(!s.show_drive_bar);
         assert_eq!(s.icons, "finder");
         assert!(s.context_menu_off.is_empty());
-        assert!(s.show_panel_header && s.show_panel_footer && s.show_fkey_bar);
+        assert!(s.show_panel_header && s.show_panel_footer && s.show_fkey_bar && s.show_sort_tabs);
     }
 
     #[test]

@@ -1179,6 +1179,19 @@ export function hexLines(bytes, offset) {
   return rows;
 }
 
+/**
+ * F3 status line of an image: path, pixel dimensions (once loaded), file size and the creation
+ * date (the last change when the file system keeps no creation time). `tz` only for tests.
+ */
+export function imageStatus({ path, width, height, size, created, modified }, tz) {
+  const parts = [path];
+  if (width && height) parts.push(`${width} × ${height} px`);
+  if (size != null) parts.push(formatBytes(size));
+  if (created != null) parts.push(`Created ${formatDate(created, tz)}`);
+  else if (modified != null) parts.push(`Modified ${formatDate(modified, tz)}`);
+  return parts.join(" · ");
+}
+
 /** Viewer status line, e.g. `UTF-8 · 12,345 bytes (truncated)`. */
 export function formatViewStatus(encoding, bytes, truncated) {
   return `${encoding} · ${groupThousands(bytes)} bytes${truncated ? " (truncated)" : ""}`;
@@ -3214,4 +3227,65 @@ export function syncShowFilter(saved) {
   const s = saved?.show ?? {};
   const on = (k, dflt) => (typeof s[k] === "boolean" ? s[k] : dflt);
   return { right: on("right", true), left: on("left", true), diff: on("diff", true), equal: on("equal", saved?.showEqual === true) };
+}
+
+/** Panel sort modes as in TC's Show menu, in header order. */
+export const PANEL_SORTS = ["name", "ext", "size", "date", "none"];
+
+/** The first direction of each mode, as in TC: names A→Z, newest and largest first. */
+const SORT_FIRST_DESC = { name: false, ext: false, size: true, date: true, none: false };
+
+/** A saved panel sort, or name A→Z for junk. */
+export function panelSort(saved) {
+  return saved && PANEL_SORTS.includes(saved.by) ? { by: saved.by, desc: saved.desc === true } : { by: "name", desc: false };
+}
+
+/** Choosing `by` (Ctrl+F3…F7, a header click): the same mode again turns the order round. */
+export function nextPanelSort(sort, by) {
+  if (sort.by === by && by !== "none") return { by, desc: !sort.desc };
+  return { by, desc: SORT_FIRST_DESC[by] };
+}
+
+/** Extension for sorting: after the last dot; none for "name" and ".dotfile". */
+export function sortExt(name) {
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? "" : name.slice(dot + 1);
+}
+
+const sortName = (n) => n.normalize("NFC").toLowerCase();
+const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Panel entries in `sort` order: folders first (also reversed, also unsorted), then by the
+ * mode, ties by name A→Z (in either direction). Folder sizes count only once computed (`dirSizes`, Space); unknown
+ * ones go last when largest is first. "none" keeps the listing's own order (the file
+ * system's, for a local folder).
+ */
+export function sortPanelEntries(entries, sort, dirSizes = new Map()) {
+  if (sort.by === "none") {
+    const own = sort.desc ? entries.slice().reverse() : entries.slice();
+    return [...own.filter((e) => e.isDir), ...own.filter((e) => !e.isDir)];
+  }
+  const dir = sort.desc ? -1 : 1;
+  // Keys computed once per entry: normalizing in the comparator is slow for 100k names.
+  const keyed = entries.map((e, i) => ({
+    e,
+    i,
+    name: sortName(e.name),
+    ext: sort.by === "ext" ? sortName(sortExt(e.name)) : "",
+    size: e.isDir ? (dirSizes.get(e.name) ?? -1) : (e.size ?? 0),
+  }));
+  const byName = (a, b) => cmpStr(a.name, b.name) || cmpStr(a.e.name, b.e.name);
+  const key = {
+    name: byName,
+    ext: (a, b) => cmpStr(a.ext, b.ext),
+    size: (a, b) => a.size - b.size,
+    date: (a, b) => (a.e.mtime ?? 0) - (b.e.mtime ?? 0),
+  }[sort.by];
+  return keyed
+    .sort((a, b) => {
+      if (Boolean(a.e.isDir) !== Boolean(b.e.isDir)) return a.e.isDir ? -1 : 1;
+      return dir * key(a, b) || byName(a, b) || a.i - b.i;
+    })
+    .map((k) => k.e);
 }

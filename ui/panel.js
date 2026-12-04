@@ -36,7 +36,17 @@ import {
   rowStyle,
   visibleRange,
   iconKey,
+  nextPanelSort,
+  sortPanelEntries,
 } from "./lib.mjs";
+
+/** Sort tabs above the list (TC), with the mode each one picks; Unsorted is in the menu only. */
+const SORT_TABS = [
+  ["name", "Name", "Sort by name (Ctrl+F3); again: reverse"],
+  ["ext", "Ext", "Sort by extension (Ctrl+F4); again: reverse"],
+  ["size", "Size", "Sort by size, largest first (Ctrl+F6); again: reverse"],
+  ["date", "Date", "Sort by date/time, newest first (Ctrl+F5); again: reverse"],
+];
 
 export const VOLUME_ICON = { root: "💻", home: "🏠", volume: "💾", network: "🌐", neighbourhood: "🖥️", server: "☁️" };
 const UP = Object.freeze({ name: "..", isDir: true, up: true, size: 0, hidden: false });
@@ -149,6 +159,8 @@ export class Panel {
     this.typeMatcher = compileTypeRules([]);
     /** Quick filter text (Ctrl+S); "" shows everything. Cleared when the folder changes. */
     this.filter = "";
+    /** TC sort mode {by: name|ext|size|date|none, desc}; set by the app from the session. */
+    this.sort = { by: "name", desc: false };
     /** Folder history: places left before ([{location, cursorName}], newest last) and after. */
     this.back = [];
     this.forward = [];
@@ -167,6 +179,17 @@ export class Panel {
     const upBtn = el("span", "tool", "..");
     pathRow.append(this.comboEl, this.freeEl, rootBtn, upBtn);
     this.curEl = el("div", "cur");
+    this.sortEl = el("div", "sorttabs");
+    for (const [by, label, title] of SORT_TABS) {
+      const t = el("span", "sorttab", label);
+      t.dataset.by = by;
+      t.title = title;
+      this.sortEl.append(t);
+    }
+    this.sortEl.addEventListener("click", (ev) => {
+      const t = ev.target.closest("[data-by]");
+      if (t) this.sortBy(t.dataset.by);
+    });
     this.listEl = el("div", "list");
     this.spacerEl = el("div", "spacer");
     this.rowsEl = el("div", "rows");
@@ -195,7 +218,7 @@ export class Panel {
     this.filterInput.addEventListener("blur", () => {
       if (!this.filter) this.filterBox.hidden = true;
     });
-    root.append(this.drivesEl, pathRow, this.curEl, this.listEl, this.statusEl);
+    root.append(this.drivesEl, pathRow, this.curEl, this.sortEl, this.listEl, this.statusEl);
 
     root.addEventListener("mousedown", () => this.focus());
     this.comboEl.addEventListener("click", () => this.api.onDriveMenu(this));
@@ -308,7 +331,8 @@ export class Panel {
     const showHidden = this.api.showHidden();
     const visible = showHidden ? this.raw : this.raw.filter((e) => !e.hidden);
     // Filtered-out items also lose their marks: no command acts on what cannot be seen.
-    const shown = this.filter ? visible.filter((e) => filterMatch(e.name, this.filter)) : visible;
+    const matching = this.filter ? visible.filter((e) => filterMatch(e.name, this.filter)) : visible;
+    const shown = sortPanelEntries(matching, this.sort, this.dirSizes);
     this.filterCount.textContent = this.filter ? `${shown.length} of ${visible.length}` : "";
     // No "[..]" where there is no parent: "/" and a server root. The results list has one (back).
     const noParent = this.location === "/" || parentLocation(this.location) === null;
@@ -322,6 +346,18 @@ export class Panel {
     this.spacerEl.style.height = `${this.entries.length * this.rowH}px`;
     this.ensureVisible();
     this.render();
+  }
+
+  /** Ctrl+F3…F7 or a sort tab: that mode, or the same one turned round (TC). */
+  sortBy(by) {
+    this.setSort(nextPanelSort(this.sort, by));
+  }
+
+  /** Puts the rows in `sort` order, keeping the cursor on its entry and the marks. */
+  setSort(sort) {
+    this.sort = sort;
+    this.rebuild();
+    this.api.onSortChanged?.(this);
   }
 
   clearMarks() {
@@ -755,7 +791,9 @@ export class Panel {
         const [bytes] = await this.api.dirSize(path, this.side);
         if (location === this.location) {
           this.dirSizes.set(name, bytes);
-          this.renderStatus();
+          // Sorted by size: a folder whose size is now known moves to its place.
+          if (this.sort.by === "size") this.rebuild();
+          else this.renderStatus();
         }
       } catch {
         // Unreadable or cancelled: the folder keeps showing <DIR>.
@@ -782,6 +820,13 @@ export class Panel {
   }
 
   renderHeader() {
+    for (const t of this.sortEl.children) {
+      const on = t.dataset.by === this.sort.by;
+      t.classList.toggle("on", on);
+      t.dataset.arrow = on ? (this.sort.desc ? "▼" : "▲") : "";
+    }
+    this.sortEl.classList.toggle("unsorted", this.sort.by === "none");
+    this.sortEl.title = this.sort.by === "none" ? `Unsorted${this.sort.desc ? ", reversed" : ""} (Ctrl+F7)` : "";
     // Inside the local copy of an archive from a server: the drive is that server.
     const where = remoteArchiveOf(this.location, remoteArchives)?.parent ?? this.location;
     const vol = parseRemote(where) ? null : volumeFor(this.volumes, where);
