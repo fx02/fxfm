@@ -31,6 +31,7 @@ pub fn read_index(path: &Path, kind: ArchiveKind) -> Result<ArchiveIndex, Archiv
         }
         ArchiveKind::Gz => read_gz(path)?,
         ArchiveKind::SevenZ => read_7z(path)?,
+        ArchiveKind::Iso => read_iso(path)?,
     };
     Ok(ArchiveIndex::build(raw))
 }
@@ -277,6 +278,28 @@ fn read_7z(path: &Path) -> Result<Vec<IndexEntry>, ArchiveError> {
                 size: e.size(),
                 mtime,
                 mode,
+                encrypted: false,
+            },
+        );
+    }
+    Ok(raw)
+}
+
+// ---- iso ----
+
+fn read_iso(path: &Path) -> Result<Vec<IndexEntry>, ArchiveError> {
+    let mut raw = Vec::new();
+    for e in super::iso::walk(path)? {
+        push(
+            &mut raw,
+            &e.path,
+            Meta {
+                is_dir: e.is_dir,
+                is_symlink: e.link.is_some(),
+                size: e.size,
+                mtime: e.mtime,
+                // Rock Ridge modes carry the type bits; plain ISO 9660 has none.
+                mode: e.mode,
                 encrypted: false,
             },
         );
@@ -660,6 +683,7 @@ pub fn extract(
         }
         ArchiveKind::Gz => extract_gz(path, &index, &sel, &mut sink)?,
         ArchiveKind::SevenZ => extract_7z(path, &sel, &mut sink)?,
+        ArchiveKind::Iso => extract_iso(path, &sel, &mut sink)?,
     }
     sink.finish()
 }
@@ -814,6 +838,26 @@ fn extract_7z(path: &Path, sel: &Selector, sink: &mut Sink) -> Result<(), Archiv
         return Err(e);
     }
     res.map_err(|e| sevenz_err(e, path))
+}
+
+fn extract_iso(path: &Path, sel: &Selector, sink: &mut Sink) -> Result<(), ArchiveError> {
+    let f = File::open(path).map_err(|e| io_err(&e, path))?;
+    for e in super::iso::walk(path)? {
+        let Some(rel) = sink.select(sel, &e.path)? else {
+            continue;
+        };
+        if e.is_dir {
+            sink.entry(&rel, Kind::Dir, e.mode, e.mtime, &mut io::empty())?;
+        } else if let Some(target) = &e.link {
+            sink.entry(&rel, Kind::Symlink, e.mode, e.mtime, &mut target.as_bytes())?;
+        } else if e.interleaved {
+            sink.item_error(&rel, "interleaved files in ISO images are not supported")?;
+        } else {
+            let mut data = super::iso::ExtentReader::new(&f, &e.extents);
+            sink.entry(&rel, Kind::File, e.mode, e.mtime, &mut data)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

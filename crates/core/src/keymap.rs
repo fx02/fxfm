@@ -379,6 +379,13 @@ pub static COMMANDS: &[CommandDef] = &[
         available: true,
     },
     CommandDef {
+        id: "cm_open_archive",
+        menu: "Commands",
+        title: "Open directory/archive",
+        defaults: &["Ctrl+PageDown"],
+        available: true,
+    },
+    CommandDef {
         id: "cm_root",
         menu: "Commands",
         title: "Root directory",

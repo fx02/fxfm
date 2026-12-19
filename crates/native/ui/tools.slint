@@ -1,0 +1,394 @@
+// Phase 8 windows inside the main window (crates/native/src/tools.rs).
+
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, DlgBtn, Check, Combo } from "common.slint";
+
+export struct OpRow {
+    what: string,
+    detail: string,
+    state: string,
+}
+
+/// Background operations: running jobs, then the queued transfers. `sel`: the chosen row.
+export struct OpsInfo {
+    open: bool,
+    rows: [OpRow],
+    sel: int,
+    can-show: bool,
+    can-cancel: bool,
+    can-remove: bool,
+    can-up: bool,
+    can-down: bool,
+}
+
+export component OpsDialog inherits Rectangle {
+    in property <OpsInfo> info;
+    in property <length> font;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback pick(int);
+    /// "show", "cancel", "remove", "up", "down", "close".
+    callback act(string);
+    public function focus-it() {
+        ofs.focus();
+    }
+    background: #00000040;
+    TouchArea { }
+    ofs := FocusScope {
+        x: (root.width - obox.width) / 2;
+        y: max(10px, (root.height - obox.height) / 3);
+        width: obox.width;
+        height: obox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        obox := Rectangle {
+            width: min(720px, root.width - 40px);
+            height: ol.preferred-height;
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            ol := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Background operations"; color: Theme.text; font-weight: 700; }
+                if root.info.rows.length == 0: Text {
+                    text: "No operations are running or queued.";
+                    color: Theme.border;
+                }
+                if root.info.rows.length > 0: Rectangle {
+                    height: min(root.info.rows.length, 12) * root.font * 1.6 + 2px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.field;
+                    Flickable {
+                        content-height: root.info.rows.length * root.font * 1.6;
+                        VerticalLayout {
+                            for r[i] in root.info.rows: Rectangle {
+                                height: root.font * 1.6;
+                                background: i == root.info.sel ? Theme.soft : transparent;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 12px;
+                                    Text { text: r.what; color: Theme.text; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: r.detail; color: Theme.text; width: 16 * root.font; overflow: elide; vertical-alignment: center; }
+                                    Text { text: r.state; color: Theme.border; width: 7 * root.font; overflow: elide; vertical-alignment: center; }
+                                }
+                                TouchArea {
+                                    clicked => { root.pick(i); }
+                                    double-clicked => { root.pick(i); root.act("show"); }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "Show"; enabled: root.info.can-show; clicked => { root.act("show"); } }
+                    DlgBtn { label: "Cancel operation"; enabled: root.info.can-cancel; clicked => { root.act("cancel"); } }
+                    DlgBtn { label: "Remove"; enabled: root.info.can-remove; clicked => { root.act("remove"); } }
+                    DlgBtn { label: "Up"; enabled: root.info.can-up; clicked => { root.act("up"); } }
+                    DlgBtn { label: "Down"; enabled: root.info.can-down; clicked => { root.act("down"); } }
+                    DlgBtn { label: "Close"; focused: true; clicked => { root.act("close"); } }
+                }
+            }
+        }
+    }
+}
+
+/// Change attributes: `bits` are the nine rwx boxes (owner, group, others).
+export struct ChmodInfo {
+    open: bool,
+    what: string,
+    bits: [bool],
+    dirs: bool,
+    error: string,
+}
+
+export component ChmodDialog inherits Rectangle {
+    in property <ChmodInfo> info;
+    in-out property <string> octal;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback toggle(int, bool);
+    callback edited(string);
+    /// "ok" or "cancel".
+    callback act(string);
+    public function focus-it() {
+        oe.focus();
+        oe.select-all();
+    }
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - cbox.width) / 2;
+        y: max(10px, (root.height - cbox.height) / 3);
+        width: cbox.width;
+        height: cbox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        cbox := Rectangle {
+            width: min(420px, root.width - 40px);
+            height: cl.preferred-height;
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            cl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Change attributes"; color: Theme.text; font-weight: 700; }
+                Text { text: "Change attributes of " + root.info.what + ":"; color: Theme.text; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Octal:"; color: Theme.text; vertical-alignment: center; }
+                    oe := LineEdit {
+                        width: 90px;
+                        text <=> root.octal;
+                        edited(t) => { root.edited(t); }
+                    }
+                    Rectangle { }
+                }
+                GridLayout {
+                    spacing: 6px;
+                    Row {
+                        Text { }
+                        Text { text: "Read"; color: Theme.text; }
+                        Text { text: "Write"; color: Theme.text; }
+                        Text { text: "Execute"; color: Theme.text; }
+                    }
+                    Row {
+                        Text { text: "Owner"; color: Theme.text; vertical-alignment: center; }
+                        Check { on: root.info.bits[0]; toggled => { root.toggle(0, self.checked); } }
+                        Check { on: root.info.bits[1]; toggled => { root.toggle(1, self.checked); } }
+                        Check { on: root.info.bits[2]; toggled => { root.toggle(2, self.checked); } }
+                    }
+                    Row {
+                        Text { text: "Group"; color: Theme.text; vertical-alignment: center; }
+                        Check { on: root.info.bits[3]; toggled => { root.toggle(3, self.checked); } }
+                        Check { on: root.info.bits[4]; toggled => { root.toggle(4, self.checked); } }
+                        Check { on: root.info.bits[5]; toggled => { root.toggle(5, self.checked); } }
+                    }
+                    Row {
+                        Text { text: "Others"; color: Theme.text; vertical-alignment: center; }
+                        Check { on: root.info.bits[6]; toggled => { root.toggle(6, self.checked); } }
+                        Check { on: root.info.bits[7]; toggled => { root.toggle(7, self.checked); } }
+                        Check { on: root.info.bits[8]; toggled => { root.toggle(8, self.checked); } }
+                    }
+                }
+                if root.info.dirs: Text {
+                    text: "Only the folders themselves change, not what is inside them.";
+                    color: Theme.border;
+                    wrap: word-wrap;
+                }
+                if root.info.error != "": Text { text: root.info.error; color: Theme.error; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "OK"; focused: true; clicked => { root.act("ok"); } }
+                    DlgBtn { label: "Cancel"; clicked => { root.act("cancel"); } }
+                }
+            }
+        }
+    }
+}
+
+/// A preview row: `state` 0 unchanged, 1 renamed, 2 cannot be used.
+export struct MrRow {
+    from: string,
+    to: string,
+    state: int,
+}
+
+/// Multi-rename (Ctrl+M). The text fields are two-way properties of the main window.
+export struct MrInfo {
+    open: bool,
+    title: string,
+    presets: [string],
+    preset: int,
+    from-file: bool,
+    file-note: string,
+    regex: bool,
+    match-case: bool,
+    case: int,
+    per-folder: bool,
+    rows: [MrRow],
+    status: string,
+    status-bad: bool,
+    can-start: bool,
+    can-undo: bool,
+    can-delete: bool,
+    help: string,
+}
+
+export component MultiRenameDialog inherits Rectangle {
+    in property <MrInfo> info;
+    in property <length> font;
+    in-out property <string> name;
+    in-out property <string> ext;
+    in-out property <string> search;
+    in-out property <string> replace;
+    in-out property <string> start;
+    in-out property <string> step;
+    in-out property <string> digits;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    /// A field or option changed: the preview follows.
+    callback changed();
+    /// "regex", "case-sensitive", "per-folder" with on/off, "case" and "preset" with the index.
+    callback set(string, int);
+    /// "file", "save", "delete", "undo", "start", "close".
+    callback act(string);
+    /// A preview column: half the list's width (24px dialog padding, 12px row padding and
+    /// gap, room for the scroll bar).
+    property <length> col-w: (min(860px, root.width - 40px) - 24px - 12px - 12px - 16px) / 2;
+    public function focus-it() {
+        ne.focus();
+        ne.select-all();
+    }
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - mbox.width) / 2;
+        y: max(10px, (root.height - mbox.height) / 4);
+        width: mbox.width;
+        height: mbox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        mbox := Rectangle {
+            width: min(860px, root.width - 40px);
+            height: min(ml.preferred-height, root.height - 20px);
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            ml := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: root.info.title; color: Theme.text; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Preset:"; color: Theme.text; vertical-alignment: center; }
+                    Combo {
+                        width: 220px;
+                        model: root.info.presets;
+                        index: root.info.preset;
+                        selected => { root.set("preset", self.current-index); }
+                    }
+                    DlgBtn { label: "Save…"; clicked => { root.act("save"); } }
+                    DlgBtn { label: "Delete"; enabled: root.info.can-delete; clicked => { root.act("delete"); } }
+                    Rectangle { }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Name:"; color: Theme.text; vertical-alignment: center; }
+                    ne := LineEdit {
+                        enabled: !root.info.from-file;
+                        text <=> root.name;
+                        edited => { root.changed(); }
+                    }
+                    Text { text: "Ext:"; color: Theme.text; vertical-alignment: center; }
+                    LineEdit {
+                        width: 110px;
+                        enabled: !root.info.from-file;
+                        text <=> root.ext;
+                        edited => { root.changed(); }
+                    }
+                    DlgBtn {
+                        label: root.info.from-file ? "Use masks" : "Names from file…";
+                        clicked => { root.act("file"); }
+                    }
+                }
+                if root.info.file-note != "": Text { text: root.info.file-note; color: Theme.border; }
+                Text { text: root.info.help; color: Theme.border; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Search:"; color: Theme.text; vertical-alignment: center; }
+                    LineEdit { text <=> root.search; edited => { root.changed(); } }
+                    Text { text: "Replace:"; color: Theme.text; vertical-alignment: center; }
+                    LineEdit { text <=> root.replace; edited => { root.changed(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Check { text: "Regular expression"; on: root.info.regex; toggled => { root.set("regex", self.checked ? 1 : 0); } }
+                    Check { text: "Match case"; on: root.info.match-case; toggled => { root.set("match-case", self.checked ? 1 : 0); } }
+                    Text { text: "Case:"; color: Theme.text; vertical-alignment: center; }
+                    Combo {
+                        width: 190px;
+                        model: ["Unchanged", "lowercase", "UPPERCASE", "First letter uppercase", "First Of Each Word"];
+                        index: root.info.case;
+                        selected => { root.set("case", self.current-index); }
+                    }
+                    Rectangle { }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Counter [C] start:"; color: Theme.text; vertical-alignment: center; }
+                    LineEdit { width: 60px; text <=> root.start; edited => { root.changed(); } }
+                    Text { text: "step:"; color: Theme.text; vertical-alignment: center; }
+                    LineEdit { width: 60px; text <=> root.step; edited => { root.changed(); } }
+                    Text { text: "digits:"; color: Theme.text; vertical-alignment: center; }
+                    LineEdit { width: 60px; text <=> root.digits; edited => { root.changed(); } }
+                    Check { text: "per folder"; on: root.info.per-folder; toggled => { root.set("per-folder", self.checked ? 1 : 0); } }
+                    Rectangle { }
+                }
+                Rectangle {
+                    height: min(max(4, root.info.rows.length) * root.font * 1.5 + root.font * 1.7, 320px);
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.field;
+                    VerticalLayout {
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 12px;
+                            height: root.font * 1.6;
+                            Text { text: "Old name"; color: Theme.text; font-weight: 700; width: root.col-w; vertical-alignment: center; }
+                            Text { text: "New name"; color: Theme.text; font-weight: 700; width: root.col-w; vertical-alignment: center; }
+                        }
+                        ScrollView {
+                            VerticalLayout {
+                                for r in root.info.rows: HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 12px;
+                                    height: root.font * 1.5;
+                                    Text { text: r.from; color: Theme.text; overflow: elide; width: root.col-w; vertical-alignment: center; }
+                                    Text {
+                                        text: r.to;
+                                        color: r.state == 2 ? Theme.error : (r.state == 1 ? Theme.active : Theme.text);
+                                        overflow: elide;
+                                        width: root.col-w;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text { text: root.info.status; color: root.info.status-bad ? Theme.error : Theme.text; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    DlgBtn { label: "Undo last rename"; enabled: root.info.can-undo; clicked => { root.act("undo"); } }
+                    Rectangle { }
+                    DlgBtn { label: "Start"; focused: true; enabled: root.info.can-start; clicked => { root.act("start"); } }
+                    DlgBtn { label: "Close"; clicked => { root.act("close"); } }
+                }
+            }
+        }
+    }
+}

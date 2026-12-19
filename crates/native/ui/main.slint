@@ -1,0 +1,1585 @@
+// fxfm's native main window: two TC panels, the command bar and the F-key bar.
+// Everything shown comes from Rust (crates/native/src/app.rs); this file only draws it and
+// reports input.
+
+import { Palette, AboutSlint, LineEdit } from "std-widgets.slint";
+import { Theme, DlgBtn } from "common.slint";
+import { ViewerWindow, ViewerInfo } from "viewer.slint";
+import { FindWindow, FindInfo, FindRow } from "find.slint";
+import { SyncWindow, SyncInfo, SyncRow } from "sync.slint";
+import { OpsDialog, OpsInfo, OpRow, ChmodDialog, ChmodInfo, MultiRenameDialog, MrInfo, MrRow } from "tools.slint";
+export { OpsInfo, OpRow, ChmodInfo, MrInfo, MrRow }
+export { ViewerWindow, ViewerInfo }
+export { FindWindow, FindInfo, FindRow }
+export { SyncWindow, SyncInfo, SyncRow }
+import { HotlistDialog, HotCfgInfo, HotRow, KeyboardDialog, KbInfo, KbRow, KbKey, OptionsDialog, OptInfo, PackDialog, PackInfo, SecretDialog, SecretInfo, ServersDialog, SrvCfgInfo, SrvRow, ServerForm, SrvFormInfo, ColorInfo, ColorWell, ExRow, TypeInfo, TypeRow, RuleInfo, OptSearch, SearchVolRow } from "forms.slint";
+export { HotCfgInfo, HotRow, KbInfo, KbRow, KbKey, OptInfo, PackInfo, SecretInfo, SrvCfgInfo, SrvRow, SrvFormInfo, ColorInfo, ColorWell, ExRow, TypeInfo, TypeRow, RuleInfo, OptSearch, SearchVolRow }
+
+/// One visible row of a panel.
+export struct Row {
+    text: string,
+    /// 0 "[..]", 1 folder, 2 file, 3 archive, 4 media.
+    icon: int,
+    fg: color,
+    bg: color,
+    /// 0 none, 1 frame in `frame` color, 2 inactive panel's cursor.
+    outline: int,
+    frame: color,
+    bold: bool,
+    cursor: bool,
+    /// The system's icon (Options → View → Icons: Finder), when it has arrived.
+    img: image,
+    has-img: bool,
+}
+
+export struct Tab {
+    label: string,
+    on: bool,
+}
+
+export struct Drive {
+    label: string,
+    on: bool,
+}
+
+/// Everything one panel shows besides its rows.
+export struct PanelInfo {
+    active: bool,
+    combo: string,
+    free: string,
+    cur: string,
+    tabs: [Tab],
+    unsorted: bool,
+    drives: [Drive],
+    st-name: string,
+    st-size: string,
+    st-date: string,
+    st-mode: string,
+    qs: string,
+    qs-on: bool,
+    qs-miss: bool,
+    /// The quick filter box shows (a filter is set or being typed) and its "n of m".
+    filter-on: bool,
+    filter-count: string,
+}
+
+/// A dialog button; `focused`: Enter presses it.
+export struct DlgButton {
+    label: string,
+    focused: bool,
+}
+
+export struct TableRow {
+    cells: [string],
+}
+
+/// The open question or prompt (one at a time); `table`: rows under the lines, scrolled to
+/// `table-top`.
+export struct DialogInfo {
+    open: bool,
+    title: string,
+    lines: [string],
+    has-input: bool,
+    /// The field holds a password (shown as dots).
+    secret: bool,
+    buttons: [DlgButton],
+    danger: bool,
+    table-head: [string],
+    /// Column widths in em; 0: the column takes the rest.
+    table-widths: [float],
+    table: [TableRow],
+    table-top: int,
+}
+
+/// The progress window of the operation running in the foreground.
+export struct ProgressInfo {
+    open: bool,
+    title: string,
+    current: string,
+    files: string,
+    files-ratio: float,
+    bytes: string,
+    bytes-ratio: float,
+    cancelling: bool,
+}
+
+/// The strip above the F-keys: operations in the background and the queue.
+export struct StripInfo {
+    open: bool,
+    text: string,
+    ratio: float,
+    queued: bool,
+}
+
+/// The F3 audio player strip above the F-keys (`player.rs`). `progress` < 0: no bar.
+export struct PlayerInfo {
+    open: bool,
+    error: bool,
+    paused: bool,
+    can-pause: bool,
+    text: string,
+    clock: string,
+    codec: string,
+    progress: float,
+    volume: float,
+}
+
+/// A line of a small menu: its text around the underlined accelerator letter, whether it opens
+/// a submenu; `items-before` / `seps-before` place it (lines and separators above).
+export struct PopItem {
+    pre: string,
+    accel: string,
+    post: string,
+    sep: bool,
+    sub: bool,
+    items-before: int,
+    seps-before: int,
+}
+
+export struct PopLevel {
+    items: [PopItem],
+    sel: int,
+}
+
+/// The open small menu (drives, history, right click, hotlist): the main menu and each open
+/// submenu, and where the main menu opens.
+export struct PopupInfo {
+    open: bool,
+    x: length,
+    y: length,
+    levels: [PopLevel],
+}
+
+/// One level of a small menu at px, py (kept inside win-w × win-h).
+component PopupLevel inherits Rectangle {
+    in property <PopLevel> lv;
+    in property <length> px;
+    in property <length> py;
+    in property <length> win-w;
+    in property <length> win-h;
+    in property <length> font;
+    /// The right edge and the highlighted line's top, in window coordinates (where a submenu opens).
+    out property <length> right: self.x + self.width;
+    out property <length> sel-top: self.y + 2px + (root.lv.items.length == 0 ? 0 : root.lv.items[max(0, root.lv.sel)].items-before * self.ih + root.lv.items[max(0, root.lv.sel)].seps-before * self.sh) + pfl.content-y;
+    callback hover(int);
+    callback pick(int);
+    property <length> ih: root.font * 1.6;
+    property <length> sh: 7px;
+    property <int> n: root.lv.items.length;
+    property <length> full: self.n == 0 ? 0 : (root.lv.items[self.n - 1].items-before + (root.lv.items[self.n - 1].sep ? 0 : 1)) * self.ih
+        + (root.lv.items[self.n - 1].seps-before + (root.lv.items[self.n - 1].sep ? 1 : 0)) * self.sh;
+    property <int> psel: root.lv.sel;
+    width: min(pml.preferred-width + 4px, root.win-w);
+    height: min(self.full + 4px, root.win-h - 8px);
+    x: root.px + self.width > root.win-w ? max(0, root.win-w - self.width) : root.px;
+    y: root.py + self.height > root.win-h ? max(0, root.win-h - self.height) : root.py;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000060;
+    changed psel => {
+        // Keep the highlighted line in view.
+        if (self.psel >= 0 && self.psel < self.n) {
+            self.keep-visible(root.lv.items[self.psel].items-before * self.ih + root.lv.items[self.psel].seps-before * self.sh);
+        }
+    }
+    function keep-visible(top: length) {
+        if (top < -pfl.content-y) {
+            pfl.content-y = -top;
+        } else if (top + self.ih > -pfl.content-y + pfl.height) {
+            pfl.content-y = pfl.height - top - self.ih;
+        }
+    }
+    pfl := Flickable {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        content-height: root.full;
+        pml := VerticalLayout {
+            for it[i] in root.lv.items: Rectangle {
+                height: it.sep ? root.sh : root.ih;
+                min-width: pit.preferred-width + 40px;
+                background: i == root.lv.sel ? Theme.active : transparent;
+                if it.sep: Rectangle { y: 3px; height: 1px; background: Theme.border; }
+                pit := HorizontalLayout {
+                    x: 12px;
+                    width: self.preferred-width;
+                    alignment: start;
+                    Text { text: it.pre; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
+                    Rectangle {
+                        width: acc.preferred-width;
+                        acc := Text { text: it.accel; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
+                        if it.accel != "": Rectangle {
+                            y: parent.height / 2 + root.font * 0.55;
+                            height: 1px;
+                            background: i == root.lv.sel ? #ffffff : Theme.text;
+                        }
+                    }
+                    Text { text: it.post; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
+                }
+                if it.sub: Text {
+                    x: parent.width - 16px;
+                    text: "▸";
+                    color: i == root.lv.sel ? #ffffff : Theme.text;
+                    font-size: root.font;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    enabled: !it.sep;
+                    changed has-hover => { if (self.has-hover) { root.hover(i); } }
+                    clicked => { root.pick(i); }
+                }
+            }
+        }
+    }
+}
+
+/// A command in the menu bar; its title carries the key after a tab.
+export struct BarEntry {
+    title: string,
+    id: string,
+    enabled: bool,
+}
+
+export struct BarMenu {
+    title: string,
+    items: [BarEntry],
+}
+
+export struct FKey {
+    label: string,
+    cmd: string,
+}
+
+
+/// fxfm's drawn 16×16 icons ("classic" style).
+component Icon inherits Rectangle {
+    in property <int> kind;
+    in property <length> size;
+    width: size;
+    height: size;
+    if kind == 0: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 16; viewbox-height: 16;
+        commands: "M8 2.5l4.5 4.5H9.8v6.5H6.2V7H3.5z";
+        fill: #9ab7e6; stroke: #4a6aa0; stroke-width: 1px;
+    }
+    if kind == 1: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 16; viewbox-height: 16;
+        commands: "M1.5 3.5h4.2l1.5 1.5h7.3v8.5h-13z";
+        fill: #f2c14e; stroke: #a87d1e; stroke-width: 1px;
+    }
+    if kind >= 2: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 16; viewbox-height: 16;
+        commands: "M3.5 1.5h6l3 3v10h-9z";
+        fill: kind == 3 ? #e6d3a3 : #f7f7f2; stroke: kind == 3 ? #8a6d3b : #8a8a8a; stroke-width: 1px;
+    }
+    if kind >= 2: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 16; viewbox-height: 16;
+        commands: "M9.5 1.5v3h3";
+        stroke: kind == 3 ? #8a6d3b : #8a8a8a; stroke-width: 1px;
+    }
+    if kind == 3: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 16; viewbox-height: 16;
+        commands: "M6.5 3v1.2M6.5 5.4v1.2M6.5 7.8v1.2M6.5 10.2v1.2";
+        stroke: #8a6d3b; stroke-width: 1px;
+    }
+    if kind == 4: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 16; viewbox-height: 16;
+        commands: "M6.5 7.5l3.5 2-3.5 2z";
+        fill: #2f6fd0;
+    }
+}
+
+component Clickable inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <length> font-size;
+    callback clicked();
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: on ? Theme.soft-border : (ta.has-hover ? Theme.border : transparent);
+    background: on ? Theme.soft : transparent;
+    min-width: t.preferred-width + 14px;
+    height: t.preferred-height + 2px;
+    t := Text { text: root.text; color: Theme.text; font-size: root.font-size; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+
+component PanelView inherits Rectangle {
+    in property <[Row]> rows;
+    in property <PanelInfo> info;
+    in property <length> row-h;
+    in property <length> font-size;
+    in property <length> chrome-font;
+    in property <string> list-font;
+    in property <color> list-bg;
+    in property <bool> show-drives;
+    in property <bool> show-head;
+    in property <bool> show-tabs;
+    in property <bool> show-foot;
+    out property <length> list-height: list.height;
+    /// The list's place in the window (where a drop from another app lands).
+    out property <length> list-x: list.absolute-position.x;
+    out property <length> list-y: list.absolute-position.y;
+    out property <length> list-width: list.width;
+    /// Below the drive box, in window coordinates (where the drive menu opens).
+    out property <length> combo-x;
+    out property <length> combo-y;
+    out property <length> pos-x: self.absolute-position.x;
+    out property <length> pos-y: self.absolute-position.y;
+    /// A right click on visible row `i` (-1: below the rows) at window point x, y.
+    callback row-menu(int, length, length);
+    callback combo-clicked();
+    in-out property <string> filter-text;
+    callback filter-edited(string);
+    callback filter-key(string, bool, bool, bool, bool) -> bool;
+    callback filter-focused(bool);
+    public function focus-filter() {
+        fle.focus();
+        fle.select-all();
+    }
+    /// The pointer left a pressed row with the button down: a drag out starts (row as above).
+    callback row-drag(int);
+    property <length> press-x;
+    property <length> press-y;
+    property <int> press-row: -1;
+    /// A press on visible row `i` (-1: below the rows) with the TC modifiers it carries.
+    callback row-pressed(int, bool, bool);
+    callback row-double(int);
+    callback wheel(length);
+    callback tab-clicked(int);
+    callback drive-clicked(int);
+    callback up();
+    callback root-dir();
+    callback activate();
+
+    VerticalLayout {
+        if root.show-drives: HorizontalLayout {
+            padding: 3px;
+            spacing: 4px;
+            alignment: start;
+            for d[i] in root.info.drives: Clickable {
+                text: d.label;
+                on: d.on;
+                font-size: root.chrome-font;
+                clicked => { root.drive-clicked(i); }
+            }
+        }
+        if root.show-head: HorizontalLayout {
+            padding-left: 2px;
+            padding-right: 2px;
+            padding-bottom: 3px;
+            spacing: 8px;
+            Rectangle {
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.field;
+                horizontal-stretch: 0;
+                min-width: combo.preferred-width + 24px;
+                property <length> bx: self.absolute-position.x;
+                property <length> by: self.absolute-position.y + self.height;
+                init => { root.combo-x = self.bx; root.combo-y = self.by; }
+                changed bx => { root.combo-x = self.bx; }
+                changed by => { root.combo-y = self.by; }
+                TouchArea { clicked => { root.combo-clicked(); } }
+                combo := Text {
+                    x: 6px;
+                    text: root.info.combo;
+                    color: Theme.text;
+                    font-size: root.chrome-font;
+                    vertical-alignment: center;
+                }
+                Text { x: parent.width - 14px; text: "⌄"; color: Theme.text; font-size: root.chrome-font; }
+            }
+            Text {
+                text: root.info.free;
+                color: Theme.text;
+                font-size: root.chrome-font;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Clickable { text: "/"; font-size: root.chrome-font; clicked => { root.root-dir(); } }
+            Clickable { text: ".."; font-size: root.chrome-font; clicked => { root.up(); } }
+        }
+        if root.show-head: Rectangle {
+            height: cur.preferred-height + 4px;
+            background: root.info.active ? Theme.active : Theme.field;
+            border-width: 1px;
+            border-color: Theme.border;
+            cur := Text {
+                x: 6px;
+                width: parent.width - 12px;
+                text: root.info.cur;
+                color: root.info.active ? #ffffff : Theme.text;
+                font-family: root.list-font;
+                font-size: root.font-size * 0.82;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+        if root.show-tabs: Rectangle {
+            height: tabs.preferred-height;
+            background: Theme.field;
+            border-width: 1px;
+            border-color: Theme.border;
+            tabs := HorizontalLayout {
+                for t[i] in root.info.tabs: Rectangle {
+                    // Name gets three shares, the others one each (the webview's flex).
+                    preferred-width: 0px;
+                    min-width: 0px;
+                    horizontal-stretch: i == 0 ? 3 : 1;
+                    height: tt.preferred-height + 2px;
+                    background: tta.has-hover ? root.list-bg : transparent;
+                    tt := Text {
+                        x: 6px;
+                        text: t.label;
+                        color: tta.has-hover ? #ffffff : Theme.text;
+                        font-size: root.font-size * 0.82;
+                        font-weight: t.on ? 600 : 400;
+                        font-italic: root.info.unsorted;
+                        vertical-alignment: center;
+                    }
+                    if i < root.info.tabs.length - 1: Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
+                        background: Theme.border;
+                    }
+                    tta := TouchArea { clicked => { root.tab-clicked(i); } }
+                }
+            }
+        }
+        list := Rectangle {
+            vertical-stretch: 1;
+            background: root.list-bg;
+            clip: true;
+            for r[i] in root.rows: Rectangle {
+                y: i * root.row-h;
+                height: root.row-h;
+                background: r.bg;
+                border-width: r.outline == 1 ? 1px : 0;
+                border-color: r.frame;
+                // The inactive panel's cursor: a dashed frame (TC), drawn as dashes.
+                if r.outline == 2: Rectangle {
+                    for k in floor(parent.width / 4px): Rectangle {
+                        x: k * 4px; y: 0; width: 2px; height: 1px; background: #808080;
+                    }
+                    for k in floor(parent.width / 4px): Rectangle {
+                        x: k * 4px; y: parent.height - 1px; width: 2px; height: 1px; background: #808080;
+                    }
+                    for k in floor(parent.height / 4px): Rectangle {
+                        x: 0; y: k * 4px; width: 1px; height: 2px; background: #808080;
+                    }
+                    for k in floor(parent.height / 4px): Rectangle {
+                        x: parent.width - 1px; y: k * 4px; width: 1px; height: 2px; background: #808080;
+                    }
+                }
+                if r.cursor && root.info.active: Rectangle {
+                    x: 0;
+                    width: 4px;
+                    background: Theme.active;
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: root.font-size * 0.25;
+                    Rectangle {
+                        width: root.font-size * 1.1;
+                        if !r.has-img: Icon {
+                            kind: r.icon;
+                            size: root.font-size * 1.1;
+                            y: (root.row-h - self.size) / 2;
+                        }
+                        if r.has-img: Image {
+                            source: r.img;
+                            width: root.font-size * 1.1;
+                            height: root.font-size * 1.1;
+                            y: (root.row-h - self.height) / 2;
+                            image-fit: contain;
+                        }
+                    }
+                    Text {
+                        text: r.text;
+                        color: r.fg;
+                        font-family: root.list-font;
+                        font-size: root.font-size;
+                        font-weight: r.bold ? 700 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            if root.info.active: Rectangle {
+                y: 0;
+                height: 2px;
+                background: Theme.active;
+            }
+            ta := TouchArea {
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up) {
+                        root.press-row = -1;
+                    }
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                        root.activate();
+                        root.row-menu(
+                            self.mouse-y / root.row-h < root.rows.length ? floor(self.mouse-y / root.row-h) : -1,
+                            self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y);
+                    }
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                        root.press-x = self.mouse-x;
+                        root.press-y = self.mouse-y;
+                        root.press-row = self.mouse-y / root.row-h < root.rows.length ? floor(self.mouse-y / root.row-h) : -1;
+                        root.activate();
+                        // Ctrl+click (Cmd+click too) marks one row, Shift+click a range (TC).
+                        root.row-pressed(
+                            self.mouse-y / root.row-h < root.rows.length ? floor(self.mouse-y / root.row-h) : -1,
+                            e.modifiers.control || e.modifiers.meta,
+                            e.modifiers.shift);
+                    }
+                }
+                moved => {
+                    // Past 5 px (DRAG_THRESHOLD) with the left button down: one drag per press.
+                    if (self.pressed && root.press-row >= 0
+                        && (self.mouse-x - root.press-x) * (self.mouse-x - root.press-x)
+                         + (self.mouse-y - root.press-y) * (self.mouse-y - root.press-y) > 25px * 1px) {
+                        root.row-drag(root.press-row);
+                        root.press-row = -1;
+                    }
+                }
+                double-clicked => {
+                    if (self.mouse-y / root.row-h < root.rows.length) {
+                        root.row-double(floor(self.mouse-y / root.row-h));
+                    }
+                }
+                scroll-event(e) => {
+                    root.wheel(e.delta-y);
+                    accept
+                }
+            }
+        }
+        if root.show-foot: Rectangle {
+            height: st.preferred-height + 6px;
+            st := HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 20px;
+                Text {
+                    text: root.info.st-name;
+                    color: Theme.text;
+                    font-family: root.list-font;
+                    font-size: root.chrome-font;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    min-width: 8 * root.chrome-font * 0.6;
+                }
+                Text {
+                    text: root.info.st-size;
+                    color: Theme.text;
+                    font-family: root.list-font;
+                    font-size: root.chrome-font;
+                    horizontal-alignment: right;
+                    width: 14 * root.chrome-font * 0.6;
+                    overflow: clip;
+                }
+                Text {
+                    text: root.info.st-date;
+                    color: Theme.text;
+                    font-family: root.list-font;
+                    font-size: root.chrome-font;
+                    width: 16 * root.chrome-font * 0.6;
+                    overflow: clip;
+                }
+                Text {
+                    text: root.info.st-mode;
+                    color: Theme.text;
+                    font-family: root.list-font;
+                    font-size: root.chrome-font;
+                    width: 10 * root.chrome-font * 0.6;
+                    overflow: clip;
+                }
+            }
+        }
+    }
+    // Quick filter box (TC Ctrl+S), at the right just above the status line.
+    Rectangle {
+        visible: root.info.filter-on;
+        x: root.width - self.width - 4px;
+        y: root.height - (root.show-foot ? root.chrome-font * 1.6 : 0) - self.height - 2px;
+        width: fll.preferred-width;
+        height: fll.preferred-height;
+        background: Theme.tip;
+        border-width: 1px;
+        border-color: Theme.border;
+        fll := HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+            spacing: 6px;
+            Text { text: "Filter:"; color: Theme.text; font-size: root.chrome-font; vertical-alignment: center; }
+            FocusScope {
+                width: 12 * root.chrome-font;
+                capture-key-pressed(e) => {
+                    if (root.filter-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                        return accept;
+                    }
+                    reject
+                }
+                fle := LineEdit {
+                    width: parent.width;
+                    enabled: root.info.filter-on;
+                    font-size: root.chrome-font;
+                    text <=> root.filter-text;
+                    edited(t) => { root.filter-edited(t); }
+                    changed has-focus => { root.filter-focused(self.has-focus); }
+                }
+            }
+            Text { text: root.info.filter-count; color: Theme.text; font-size: root.chrome-font; vertical-alignment: center; }
+        }
+    }
+    // Quick search box (TC Alt+letters), just above the status line.
+    if root.info.qs-on: Rectangle {
+        x: 4px;
+        y: root.height - (root.show-foot ? root.chrome-font * 1.6 : 0) - self.height - 2px;
+        width: max(qst.preferred-width + 12px, 8 * root.chrome-font * 0.6);
+        height: qst.preferred-height + 2px;
+        background: Theme.tip;
+        border-width: 1px;
+        border-color: Theme.border;
+        qst := Text {
+            x: 6px;
+            text: root.info.qs;
+            color: root.info.qs-miss ? Theme.error : Theme.text;
+            font-family: root.list-font;
+            font-size: root.chrome-font;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "fxfm";
+    preferred-width: 1200px;
+    preferred-height: 800px;
+    background: Theme.chrome;
+    default-font-size: root.chrome-font;
+    forward-focus: fs;
+    in property <[Row]> left-rows;
+    in property <[Row]> right-rows;
+    in property <PanelInfo> left;
+    in property <PanelInfo> right;
+    in property <float> split: 0.5;
+    in property <length> row-h: 25px;
+    in property <length> font-size: 17px;
+    in property <length> chrome-font: root.font-size * 0.88;
+    in property <string> list-font;
+    in property <color> list-bg: #000000;
+    in property <bool> show-drives;
+    in property <bool> show-head: true;
+    in property <bool> show-tabs: true;
+    in property <bool> show-foot: true;
+    in property <bool> show-fkeys: true;
+    in property <[FKey]> fkeys;
+    in property <string> message;
+    in property <bool> message-error;
+    in-out property <bool> about;
+    in property <string> version;
+    out property <length> left-list-height: lp.list-height;
+    out property <length> right-list-height: rp.list-height;
+    out property <length> left-list-x: lp.list-x;
+    out property <length> left-list-y: lp.list-y;
+    out property <length> left-list-width: lp.list-width;
+    out property <length> right-list-x: rp.list-x;
+    out property <length> right-list-y: rp.list-y;
+    out property <length> right-list-width: rp.list-width;
+    out property <length> left-combo-x: lp.combo-x;
+    out property <length> left-combo-y: lp.combo-y;
+    out property <length> right-combo-x: rp.combo-x;
+    out property <length> right-combo-y: rp.combo-y;
+    out property <length> left-x: lp.pos-x;
+    out property <length> left-y: lp.pos-y;
+    out property <length> right-x: rp.pos-x;
+    out property <length> right-y: rp.pos-y;
+    out property <length> left-width: lp.width;
+    out property <length> right-width: rp.width;
+
+    /// A key: Slint's text, then Ctrl, Alt, Shift, Meta as Slint names them.
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback command(string);
+    callback row-pressed(int, int, bool, bool);
+    callback row-double(int, int);
+    callback row-drag(int, int);
+    callback wheel(int, length);
+    callback tab-clicked(int, int);
+    callback drive-clicked(int, int);
+    callback up(int);
+    callback root-dir(int);
+    callback activate(int);
+    callback resized();
+    callback split-changed(float);
+    // A right click on the splitter (window coordinates): the fixed splits.
+    callback split-menu(length, length);
+
+    in property <DialogInfo> dialog;
+    in-out property <string> dialog-text;
+    /// Where keys go: 0 the panels, 1 the dialog's field, 2 the dialog's buttons, 3 the
+    /// progress window. Rust bumps `focus-seq` to apply it (and the field's selection).
+    in property <int> focus-target;
+    in property <int> focus-seq;
+    in property <int> sel-start;
+    in property <int> sel-end;
+    callback dialog-key(string, bool, bool, bool, bool) -> bool;
+    callback dialog-button(int);
+    in property <ProgressInfo> progress;
+    callback progress-key(string, bool, bool, bool, bool) -> bool;
+    callback progress-cancel();
+    callback progress-background();
+    in property <PopupInfo> popup;
+    callback popup-key(string, bool, bool, bool, bool) -> bool;
+    callback popup-hover(int, int);
+    callback popup-pick(int, int);
+    callback popup-close();
+    callback row-menu(int, int, length, length);
+    callback combo-clicked(int);
+    in-out property <string> left-filter-text <=> lp.filter-text;
+    in-out property <string> right-filter-text <=> rp.filter-text;
+    callback filter-edited(int, string);
+    callback filter-key(int, string, bool, bool, bool, bool) -> bool;
+    /// A text field got (true) or lost the focus: 5/6 the left/right filter, 7 the command line.
+    callback field-focused(int, bool);
+    in property <bool> show-cmdline;
+    in property <string> prompt;
+    in-out property <string> cmd-text;
+    callback cmd-key(string, bool, bool, bool, bool) -> bool;
+    in property <[BarMenu]> menus;
+    in property <HotCfgInfo> hotcfg;
+    in-out property <string> hot-cmd;
+    in-out property <string> hot-target;
+    in-out property <bool> hot-hide-on;
+    in-out property <string> hot-hide-char;
+    callback hot-key(string, bool, bool, bool, bool, bool) -> bool;
+    callback hot-select(int);
+    callback hot-double(int);
+    callback hot-button(string);
+    callback hot-cmd-edited(string);
+    callback hot-target-edited(string);
+    callback hot-hide-changed();
+    in property <KbInfo> kbcfg;
+    callback kb-key(string, bool, bool, bool, bool) -> bool;
+    callback kb-button(string);
+    callback kb-remove(string);
+    callback kb-add(int);
+    callback kb-mods-changed(int, int, int);
+    in property <OptInfo> optcfg;
+    in-out property <string> opt-term;
+    in-out property <string> opt-font-size;
+    in property <OptSearch> opt-search;
+    in-out property <string> opt-s-gz;
+    in-out property <string> opt-s-hours;
+    in-out property <string> opt-s-unload;
+    callback opt-key(string, bool, bool, bool, bool) -> bool;
+    callback opt-set(string, int);
+    callback opt-button(string);
+    in property <ColorInfo> optcolors;
+    in property <TypeInfo> typecfg;
+    in property <RuleInfo> rulecfg;
+    in-out property <string> rule-masks;
+    callback color-set(string, bool);
+    callback types-button(string);
+    callback types-select(int);
+    callback types-double(int);
+    callback rule-button(string);
+    in property <PackInfo> packcfg;
+    in-out property <string> pack-target;
+    in-out property <string> pack-pw;
+    in-out property <string> pack-pw2;
+    in property <int> pack-sel-start;
+    in property <int> pack-sel-end;
+    callback pack-key(string, bool, bool, bool, bool) -> bool;
+    callback pack-set(string, int);
+    in property <SecretInfo> secretcfg;
+    in-out property <string> secret-pw0;
+    in-out property <string> secret-pw1;
+    in-out property <string> secret-pw2;
+    callback secret-key(string, bool, bool, bool, bool) -> bool;
+    callback secret-set(string, int);
+    in property <SrvCfgInfo> srvcfg;
+    callback srv-key(string, bool, bool, bool, bool, bool) -> bool;
+    callback srv-row(int, bool);
+    callback srv-button(string);
+    in property <SrvFormInfo> srvform;
+    in-out property <string> sf-name;
+    in-out property <string> sf-host;
+    in-out property <string> sf-port;
+    in-out property <string> sf-user;
+    in-out property <string> sf-share;
+    in-out property <string> sf-key;
+    in-out property <string> sf-secret;
+    in-out property <string> sf-remote;
+    in-out property <string> sf-local;
+    callback sf-key-pressed(string, bool, bool, bool, bool) -> bool;
+    callback sf-set(string, int);
+    in property <StripInfo> strip;
+    callback strip-clicked();
+    in property <MrInfo> mr;
+    in-out property <string> mr-name;
+    in-out property <string> mr-ext;
+    in-out property <string> mr-search;
+    in-out property <string> mr-replace;
+    in-out property <string> mr-start;
+    in-out property <string> mr-step;
+    in-out property <string> mr-digits;
+    callback mr-key(string, bool, bool, bool, bool) -> bool;
+    callback mr-changed();
+    callback mr-set(string, int);
+    callback mr-act(string);
+    in property <ChmodInfo> chmod;
+    in-out property <string> chmod-octal;
+    callback chmod-key(string, bool, bool, bool, bool) -> bool;
+    callback chmod-toggle(int, bool);
+    callback chmod-edited(string);
+    callback chmod-act(string);
+    in property <OpsInfo> opsdlg;
+    callback ops-key(string, bool, bool, bool, bool) -> bool;
+    callback ops-pick(int);
+    callback ops-act(string);
+    in property <PlayerInfo> player;
+    callback player-pause();
+    callback player-close();
+    callback player-seek(float);
+    callback player-volume(float, bool);
+    callback strip-clear();
+
+    // On macOS the system menu bar: About, Services, Hide and Quit go to the application menu.
+    MenuBar {
+        Menu {
+            title: "fxfm";
+            MenuItem {
+                title: "About fxfm";
+                role: MenuItemRole.about;
+                activated => { root.about = true; }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Services";
+                role: MenuItemRole.services;
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Hide fxfm";
+                role: MenuItemRole.hide;
+            }
+            MenuItem {
+                title: "Hide Others";
+                role: MenuItemRole.hide-others;
+            }
+            MenuItem {
+                title: "Show All";
+                role: MenuItemRole.show-all;
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Quit fxfm";
+                role: MenuItemRole.quit;
+                activated => { root.command("cm_exit"); }
+            }
+        }
+        for m in root.menus: Menu {
+            title: m.title;
+            for it in m.items: MenuItem {
+                title: it.title;
+                enabled: it.enabled;
+                activated => { root.command(it.id); }
+            }
+        }
+    }
+
+    changed focus-seq => {
+        if (root.focus-target == 1) {
+            le.focus();
+            le.set-selection-offsets(root.sel-start, root.sel-end);
+        } else if (root.focus-target == 2) {
+            dfs.focus();
+        } else if (root.focus-target == 3) {
+            pfs.focus();
+        } else if (root.focus-target == 4) {
+            mfs.focus();
+        } else if (root.focus-target == 5) {
+            lp.focus-filter();
+        } else if (root.focus-target == 6) {
+            rp.focus-filter();
+        } else if (root.focus-target == 7) {
+            cle.focus();
+        } else if (root.focus-target == 8) {
+            hd.focus-list();
+        } else if (root.focus-target == 9) {
+            kd.focus-it();
+        } else if (root.focus-target == 10) {
+            od.focus-it();
+        } else if (root.focus-target == 11) {
+            od.focus-types();
+        } else if (root.focus-target == 12) {
+            od.focus-rule();
+        } else if (root.focus-target == 13) {
+            pd.focus-it();
+        } else if (root.focus-target == 14) {
+            sd.focus-it();
+        } else if (root.focus-target == 15) {
+            svd.focus-list();
+        } else if (root.focus-target == 16) {
+            sfd.focus-it();
+        } else if (root.focus-target == 17) {
+            opd.focus-it();
+        } else if (root.focus-target == 18) {
+            chd.focus-it();
+        } else if (root.focus-target == 19) {
+            mrd.focus-it();
+        } else {
+            fs.focus();
+        }
+    }
+    changed height => { root.resized(); }
+    changed width => { root.resized(); }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (root.about) {
+                if (e.text == Key.Escape || e.text == Key.Return || e.text == " ") { root.about = false; }
+                return accept;
+            }
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 3px;
+                lp := PanelView {
+                    // No preferred width: the stretch alone shares the width (contents must
+                    // not move the splitter).
+                    preferred-width: 0px;
+                    min-width: 0px;
+                    horizontal-stretch: root.split;
+                    rows: root.left-rows;
+                    info: root.left;
+                    row-h: root.row-h;
+                    font-size: root.font-size;
+                    chrome-font: root.chrome-font;
+                    list-font: root.list-font;
+                    list-bg: root.list-bg;
+                    show-drives: root.show-drives;
+                    show-head: root.show-head;
+                    show-tabs: root.show-tabs;
+                    show-foot: root.show-foot;
+                    row-pressed(i, c, s) => { root.row-pressed(0, i, c, s); fs.focus(); }
+                    row-double(i) => { root.row-double(0, i); }
+                    row-drag(i) => { root.row-drag(0, i); }
+                    row-menu(i, x, y) => { root.row-menu(0, i, x, y); }
+                    combo-clicked => { root.combo-clicked(0); }
+                    filter-edited(t) => { root.filter-edited(0, t); }
+                    filter-key(t, c, a, s, m) => { return root.filter-key(0, t, c, a, s, m); }
+                    filter-focused(on) => { root.field-focused(5, on); }
+                    wheel(d) => { root.wheel(0, d); }
+                    tab-clicked(i) => { root.tab-clicked(0, i); fs.focus(); }
+                    drive-clicked(i) => { root.drive-clicked(0, i); fs.focus(); }
+                    up => { root.up(0); fs.focus(); }
+                    root-dir => { root.root-dir(0); fs.focus(); }
+                    activate => { root.activate(0); fs.focus(); }
+                }
+                // Between the panels: drag to change their widths, double-click for 50/50.
+                splitter := Rectangle {
+                    width: 4px;
+                    background: sta.has-hover || sta.pressed ? Theme.hover : transparent;
+                    sta := TouchArea {
+                        mouse-cursor: col-resize;
+                        moved => {
+                            if (self.pressed) {
+                                root.split-changed((splitter.x + self.mouse-x - 3px) / (root.width - 10px));
+                            }
+                        }
+                        double-clicked => { root.split-changed(0.5); }
+                        pointer-event(e) => {
+                            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                                root.split-menu(splitter.absolute-position.x + self.mouse-x, splitter.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+                }
+                rp := PanelView {
+                    preferred-width: 0px;
+                    min-width: 0px;
+                    horizontal-stretch: 1 - root.split;
+                    rows: root.right-rows;
+                    info: root.right;
+                    row-h: root.row-h;
+                    font-size: root.font-size;
+                    chrome-font: root.chrome-font;
+                    list-font: root.list-font;
+                    list-bg: root.list-bg;
+                    show-drives: root.show-drives;
+                    show-head: root.show-head;
+                    show-tabs: root.show-tabs;
+                    show-foot: root.show-foot;
+                    row-pressed(i, c, s) => { root.row-pressed(1, i, c, s); fs.focus(); }
+                    row-double(i) => { root.row-double(1, i); }
+                    row-drag(i) => { root.row-drag(1, i); }
+                    row-menu(i, x, y) => { root.row-menu(1, i, x, y); }
+                    combo-clicked => { root.combo-clicked(1); }
+                    filter-edited(t) => { root.filter-edited(1, t); }
+                    filter-key(t, c, a, s, m) => { return root.filter-key(1, t, c, a, s, m); }
+                    filter-focused(on) => { root.field-focused(6, on); }
+                    wheel(d) => { root.wheel(1, d); }
+                    tab-clicked(i) => { root.tab-clicked(1, i); fs.focus(); }
+                    drive-clicked(i) => { root.drive-clicked(1, i); fs.focus(); }
+                    up => { root.up(1); fs.focus(); }
+                    root-dir => { root.root-dir(1); fs.focus(); }
+                    activate => { root.activate(1); fs.focus(); }
+                }
+            }
+            // The command line: the active panel's folder as the prompt, Enter runs the text.
+            HorizontalLayout {
+                visible: root.show-cmdline;
+                height: root.show-cmdline ? self.preferred-height : 0px;
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-top: 2px;
+                padding-bottom: 2px;
+                spacing: 6px;
+                Text {
+                    text: root.prompt;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 40 * root.chrome-font;
+                }
+                FocusScope {
+                    horizontal-stretch: 1;
+                    height: cle.preferred-height;
+                    capture-key-pressed(e) => {
+                        if (root.cmd-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                            return accept;
+                        }
+                        reject
+                    }
+                    cle := LineEdit {
+                        width: parent.width;
+                        height: parent.height;
+                        enabled: root.show-cmdline;
+                        text <=> root.cmd-text;
+                        changed has-focus => { root.field-focused(7, self.has-focus); }
+                    }
+                }
+            }
+            if root.message != "": Rectangle {
+                height: mt.preferred-height + 4px;
+                background: root.message-error ? Theme.field : Theme.tip;
+                border-width: root.message-error ? 1px : 0px;
+                border-color: Theme.error;
+                mt := Text { x: 6px; text: root.message; color: root.message-error ? Theme.error : Theme.text; vertical-alignment: center; }
+            }
+            if root.player.open: Rectangle {
+                height: plt.preferred-height + 4px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.chrome;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 18px;
+                        visible: root.player.can-pause;
+                        background: ppa.has-hover ? Theme.hover : transparent;
+                        if !root.player.paused: Rectangle {
+                            width: 8px;
+                            height: 10px;
+                            Rectangle { x: 0; width: 3px; background: Theme.text; }
+                            Rectangle { x: 5px; width: 3px; background: Theme.text; }
+                        }
+                        if root.player.paused: Path {
+                            width: 9px;
+                            height: 10px;
+                            fill: Theme.text;
+                            viewbox-width: 9;
+                            viewbox-height: 10;
+                            commands: "M 0 0 L 9 5 L 0 10 Z";
+                        }
+                        ppa := TouchArea { clicked => { root.player-pause(); } }
+                    }
+                    plt := Text {
+                        text: root.player.text;
+                        color: root.player.error ? Theme.error : (root.player.paused ? Theme.border : Theme.text);
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 0;
+                        min-width: 40px;
+                    }
+                    Text { text: root.player.clock; color: root.player.paused ? Theme.border : Theme.text; vertical-alignment: center; }
+                    Text { text: root.player.codec; color: Theme.border; vertical-alignment: center; overflow: elide; min-width: 0px; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 80px;
+                        visible: root.player.progress >= 0;
+                        Rectangle {
+                            height: 4px;
+                            background: Theme.hover;
+                            Rectangle { x: 0; width: parent.width * max(0, root.player.progress); background: Theme.active; }
+                        }
+                        sk := TouchArea {
+                            clicked => { root.player-seek(self.mouse-x / self.width); }
+                        }
+                    }
+                    Rectangle {
+                        width: 80px;
+                        Rectangle {
+                            height: 4px;
+                            background: Theme.hover;
+                            Rectangle { x: 0; width: parent.width * root.player.volume; background: Theme.border; }
+                        }
+                        Rectangle {
+                            x: parent.width * root.player.volume - 5px;
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: Theme.text;
+                        }
+                        va := TouchArea {
+                            moved => {
+                                if (self.pressed) {
+                                    root.player-volume(clamp(self.mouse-x / self.width, 0, 1), false);
+                                }
+                            }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down) {
+                                    root.player-volume(clamp(self.mouse-x / self.width, 0, 1), false);
+                                } else if (e.kind == PointerEventKind.up) {
+                                    root.player-volume(clamp(self.mouse-x / self.width, 0, 1), true);
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: clt.preferred-width + 8px;
+                        background: cla.has-hover ? Theme.hover : transparent;
+                        clt := Text { text: "×"; color: Theme.text; vertical-alignment: center; }
+                        cla := TouchArea { clicked => { root.player-close(); } }
+                    }
+                }
+            }
+            if root.strip.open: Rectangle {
+                height: stt.preferred-height + 4px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: sta2.has-hover ? Theme.hover : Theme.chrome;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 10px;
+                    stt := Text { text: root.strip.text; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            height: 4px;
+                            background: Theme.hover;
+                            Rectangle { x: 0; width: parent.width * root.strip.ratio; background: Theme.active; }
+                        }
+                    }
+                }
+                sta2 := TouchArea { clicked => { root.strip-clicked(); } }
+                if root.strip.queued: Text {
+                    x: parent.width - 18px;
+                    text: "×";
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    TouchArea { clicked => { root.strip-clear(); } }
+                }
+            }
+            if root.show-fkeys: HorizontalLayout {
+                padding-left: 3px;
+                padding-right: 3px;
+                padding-bottom: 3px;
+                spacing: 3px;
+                for f in root.fkeys: Rectangle {
+                    preferred-width: 0px;
+                    min-width: 0px;
+                    height: ft.preferred-height + 6px;
+                    horizontal-stretch: 1;
+                    background: fta.pressed ? Theme.hover : (fta.has-hover ? Theme.field : Theme.chrome);
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    ft := Text { text: f.label; color: Theme.text; }
+                    fta := TouchArea { clicked => { root.command(f.cmd); fs.focus(); } }
+                }
+            }
+        }
+    }
+
+
+    // The progress window of a foreground operation (under any open question).
+    if root.progress.open && !root.dialog.open: Rectangle {
+        background: #00000040;
+        TouchArea { }
+    }
+    pfs := FocusScope {
+        x: 0; y: 0; width: 0; height: 0;
+        key-pressed(e) => {
+            if (root.progress-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            accept
+        }
+    }
+    if root.progress.open && !root.dialog.open: Rectangle {
+        width: min(560px, root.width - 40px);
+        height: pl.preferred-height;
+        background: Theme.chrome;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000080;
+        pl := VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            Text { text: root.progress.title; color: Theme.text; font-weight: 700; }
+            Text { text: root.progress.current; color: Theme.text; overflow: elide; }
+            Text { text: root.progress.files; color: Theme.text; }
+            Rectangle {
+                height: 8px;
+                background: Theme.hover;
+                Rectangle { x: 0; width: parent.width * root.progress.files-ratio; background: Theme.active; }
+            }
+            Text { text: root.progress.bytes; color: Theme.text; }
+            Rectangle {
+                height: 8px;
+                background: Theme.hover;
+                Rectangle { x: 0; width: parent.width * root.progress.bytes-ratio; background: Theme.active; }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                DlgBtn { label: "F2 Background"; clicked => { root.progress-background(); } }
+                DlgBtn {
+                    label: root.progress.cancelling ? "Cancelling…" : "Cancel";
+                    focused: true;
+                    clicked => { root.progress-cancel(); }
+                }
+            }
+        }
+    }
+
+    // A small menu: a press outside closes it, keys go to it.
+    if root.popup.open: TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.popup-close(); }
+        }
+    }
+    mfs := FocusScope {
+        x: 0; y: 0; width: 0; height: 0;
+        key-pressed(e) => {
+            if (root.popup-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            accept
+        }
+    }
+    // Up to four levels: the main menu and three submenus (the hotlist's group depth).
+    pl0 := PopupLevel {
+        visible: root.popup.open;
+        lv: root.popup.levels[0];
+        px: root.popup.x;
+        py: root.popup.y;
+        win-w: root.width;
+        win-h: root.height;
+        font: root.chrome-font;
+        hover(i) => { root.popup-hover(0, i); }
+        pick(i) => { root.popup-pick(0, i); }
+    }
+    pl1 := PopupLevel {
+        visible: root.popup.open && root.popup.levels.length > 1;
+        lv: root.popup.levels[1];
+        px: pl0.right - 2px;
+        py: pl0.sel-top - 3px;
+        win-w: root.width;
+        win-h: root.height;
+        font: root.chrome-font;
+        hover(i) => { root.popup-hover(1, i); }
+        pick(i) => { root.popup-pick(1, i); }
+    }
+    pl2 := PopupLevel {
+        visible: root.popup.open && root.popup.levels.length > 2;
+        lv: root.popup.levels[2];
+        px: pl1.right - 2px;
+        py: pl1.sel-top - 3px;
+        win-w: root.width;
+        win-h: root.height;
+        font: root.chrome-font;
+        hover(i) => { root.popup-hover(2, i); }
+        pick(i) => { root.popup-pick(2, i); }
+    }
+    pl3 := PopupLevel {
+        visible: root.popup.open && root.popup.levels.length > 3;
+        lv: root.popup.levels[3];
+        px: pl2.right - 2px;
+        py: pl2.sel-top - 3px;
+        win-w: root.width;
+        win-h: root.height;
+        font: root.chrome-font;
+        hover(i) => { root.popup-hover(3, i); }
+        pick(i) => { root.popup-pick(3, i); }
+    }
+
+    hd := HotlistDialog {
+        visible: root.hotcfg.open;
+        info: root.hotcfg;
+        font: root.chrome-font;
+        cmd <=> root.hot-cmd;
+        target <=> root.hot-target;
+        hide-on <=> root.hot-hide-on;
+        hide-char <=> root.hot-hide-char;
+        key(t, c, a, s, m, l) => { return root.hot-key(t, c, a, s, m, l); }
+        select(i) => { root.hot-select(i); }
+        double(i) => { root.hot-double(i); }
+        button(id) => { root.hot-button(id); }
+        cmd-edited(t) => { root.hot-cmd-edited(t); }
+        target-edited(t) => { root.hot-target-edited(t); }
+        hide-changed => { root.hot-hide-changed(); }
+    }
+
+    kd := KeyboardDialog {
+        visible: root.kbcfg.open;
+        info: root.kbcfg;
+        font: root.chrome-font;
+        key(t, c, a, s, m) => { return root.kb-key(t, c, a, s, m); }
+        button(id) => { root.kb-button(id); }
+        remove(c) => { root.kb-remove(c); }
+        add(i) => { root.kb-add(i); }
+        mods-changed(a, c, q) => { root.kb-mods-changed(a, c, q); }
+    }
+
+    od := OptionsDialog {
+        visible: root.optcfg.open;
+        info: root.optcfg;
+        font: root.chrome-font;
+        term <=> root.opt-term;
+        font-size <=> root.opt-font-size;
+        search: root.opt-search;
+        s-gz <=> root.opt-s-gz;
+        s-hours <=> root.opt-s-hours;
+        s-unload <=> root.opt-s-unload;
+        key(t, c, a, s, m) => { return root.opt-key(t, c, a, s, m); }
+        set(id, n) => { root.opt-set(id, n); }
+        button(id) => { root.opt-button(id); }
+        colors: root.optcolors;
+        types: root.typecfg;
+        rule: root.rulecfg;
+        rule-masks <=> root.rule-masks;
+        color-set(id, on) => { root.color-set(id, on); }
+        types-button(id) => { root.types-button(id); }
+        types-select(i) => { root.types-select(i); }
+        types-double(i) => { root.types-double(i); }
+        rule-button(id) => { root.rule-button(id); }
+    }
+
+    pd := PackDialog {
+        visible: root.packcfg.open;
+        info: root.packcfg;
+        font: root.chrome-font;
+        target <=> root.pack-target;
+        pw <=> root.pack-pw;
+        pw2 <=> root.pack-pw2;
+        sel-start: root.pack-sel-start;
+        sel-end: root.pack-sel-end;
+        key(t, c, a, s, m) => { return root.pack-key(t, c, a, s, m); }
+        set(id, n) => { root.pack-set(id, n); }
+    }
+
+    svd := ServersDialog {
+        visible: root.srvcfg.open;
+        info: root.srvcfg;
+        font: root.chrome-font;
+        key(t, c, a, s, m, l) => { return root.srv-key(t, c, a, s, m, l); }
+        pick(i, d) => { root.srv-row(i, d); }
+        button(id) => { root.srv-button(id); }
+    }
+
+    sfd := ServerForm {
+        visible: root.srvform.open;
+        info: root.srvform;
+        font: root.chrome-font;
+        name <=> root.sf-name;
+        host <=> root.sf-host;
+        port <=> root.sf-port;
+        user <=> root.sf-user;
+        share <=> root.sf-share;
+        key-path <=> root.sf-key;
+        secret <=> root.sf-secret;
+        remote <=> root.sf-remote;
+        local <=> root.sf-local;
+        key(t, c, a, s, m) => { return root.sf-key-pressed(t, c, a, s, m); }
+        set(id, n) => { root.sf-set(id, n); }
+    }
+
+    mrd := MultiRenameDialog {
+        visible: root.mr.open;
+        info: root.mr;
+        font: root.chrome-font;
+        name <=> root.mr-name;
+        ext <=> root.mr-ext;
+        search <=> root.mr-search;
+        replace <=> root.mr-replace;
+        start <=> root.mr-start;
+        step <=> root.mr-step;
+        digits <=> root.mr-digits;
+        key(t, c, a, s, m) => { return root.mr-key(t, c, a, s, m); }
+        changed => { root.mr-changed(); }
+        set(w, n) => { root.mr-set(w, n); }
+        act(w) => { root.mr-act(w); }
+    }
+    chd := ChmodDialog {
+        visible: root.chmod.open;
+        info: root.chmod;
+        octal <=> root.chmod-octal;
+        key(t, c, a, s, m) => { return root.chmod-key(t, c, a, s, m); }
+        toggle(i, on) => { root.chmod-toggle(i, on); }
+        edited(t) => { root.chmod-edited(t); }
+        act(w) => { root.chmod-act(w); }
+    }
+    opd := OpsDialog {
+        visible: root.opsdlg.open;
+        info: root.opsdlg;
+        font: root.chrome-font;
+        key(t, c, a, s, m) => { return root.ops-key(t, c, a, s, m); }
+        pick(i) => { root.ops-pick(i); }
+        act(w) => { root.ops-act(w); }
+    }
+    sd := SecretDialog {
+        visible: root.secretcfg.open;
+        info: root.secretcfg;
+        pw0 <=> root.secret-pw0;
+        pw1 <=> root.secret-pw1;
+        pw2 <=> root.secret-pw2;
+        key(t, c, a, s, m) => { return root.secret-key(t, c, a, s, m); }
+        set(id, n) => { root.secret-set(id, n); }
+    }
+
+    // The open question or prompt: modal, keys go to it.
+    if root.dialog.open: Rectangle {
+        background: #00000040;
+        TouchArea { }
+    }
+    dfs := FocusScope {
+        x: (root.width - dbox.width) / 2;
+        y: (root.height - dbox.height) / 3;
+        width: dbox.width;
+        height: dbox.height;
+        visible: root.dialog.open;
+        key-pressed(e) => {
+            if (root.dialog-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        dbox := Rectangle {
+            width: min(root.dialog.table.length > 0 ? 760px : 600px, root.width - 40px);
+            height: dl.preferred-height;
+            background: Theme.chrome;
+            border-width: root.dialog.danger ? 2px : 1px;
+            border-color: root.dialog.danger ? Theme.error : Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            dl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: root.dialog.title; color: Theme.text; font-weight: 700; }
+                for line in root.dialog.lines: Text {
+                    text: line;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                if root.dialog.table.length > 0: VerticalLayout {
+                    property <length> rh: root.chrome-font * 1.5;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        for h[i] in root.dialog.table-head: Text {
+                            text: h;
+                            color: Theme.text;
+                            font-weight: 700;
+                            min-width: root.dialog.table-widths[i] > 0 ? root.dialog.table-widths[i] * root.chrome-font : 0px;
+                            max-width: root.dialog.table-widths[i] > 0 ? root.dialog.table-widths[i] * root.chrome-font : 100000px;
+                            horizontal-stretch: root.dialog.table-widths[i] > 0 ? 0 : 1;
+                        }
+                    }
+                    tfl := Flickable {
+                        height: min(parent.rh * root.dialog.table.length, root.height * 0.6);
+                        content-height: parent.rh * root.dialog.table.length;
+                        property <int> top: root.dialog.table-top;
+                        changed top => { self.content-y = -self.top * parent.rh; }
+                        VerticalLayout {
+                            for r in root.dialog.table: HorizontalLayout {
+                                height: root.chrome-font * 1.5;
+                                spacing: 12px;
+                                for c[i] in r.cells: Text {
+                                    text: c;
+                                    color: Theme.text;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    min-width: root.dialog.table-widths[i] > 0 ? root.dialog.table-widths[i] * root.chrome-font : 0px;
+                                    max-width: root.dialog.table-widths[i] > 0 ? root.dialog.table-widths[i] * root.chrome-font : 100000px;
+                                    horizontal-stretch: root.dialog.table-widths[i] > 0 ? 0 : 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                le := LineEdit {
+                    input-type: root.dialog.secret ? InputType.password : InputType.text;
+                    visible: root.dialog.has-input;
+                    height: root.dialog.has-input ? self.preferred-height : 0;
+                    text <=> root.dialog-text;
+                    accepted => {
+                        root.dialog-key("\n", false, false, false, false);
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    for b[i] in root.dialog.buttons: DlgBtn {
+                        label: b.label;
+                        focused: b.focused;
+                        clicked => { root.dialog-button(i); }
+                    }
+                }
+            }
+        }
+    }
+
+    // The royalty-free Slint license asks for this widget in an About screen.
+    if root.about: Rectangle {
+        background: #00000060;
+        TouchArea { clicked => { root.about = false; fs.focus(); } }
+        Rectangle {
+            width: 380px;
+            height: 280px;
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "fxfm " + root.version; color: Theme.text; font-size: 20px; horizontal-alignment: center; }
+                AboutSlint { }
+            }
+        }
+    }
+}

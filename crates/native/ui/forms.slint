@@ -1,0 +1,1492 @@
+// The main window's larger dialogs: Ctrl+D Configure (the TC "Change directory menu") and
+// Configuration > Keyboard. Rust (hotcfg.rs, kbcfg.rs) holds their state; this draws it and
+// reports input.
+
+import { LineEdit, CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme, DlgBtn, Radio, Combo, Check } from "common.slint";
+
+/// A row of the directory menu list: `depth` levels in; a submenu shows bold.
+export struct HotRow {
+    text: string,
+    depth: int,
+    submenu: bool,
+}
+
+export struct HotCfgInfo {
+    open: bool,
+    rows: [HotRow],
+    sel: int,
+    /// "3" (the selected row's 1-based position) or "".
+    count: string,
+    /// The selection is an item (Command and Target path apply).
+    item: bool,
+}
+
+export component HotlistDialog inherits Rectangle {
+    in property <HotCfgInfo> info;
+    in property <length> font;
+    in-out property <string> cmd;
+    in-out property <string> target;
+    in-out property <bool> hide-on;
+    in-out property <string> hide-char;
+    /// A key before the focused control sees it; `on-list`: the list has the focus.
+    callback key(string, bool, bool, bool, bool, bool) -> bool;
+    callback select(int);
+    callback double(int);
+    /// "add", "submenu", "delete", "title", "ok", "cancel", "help", "up", "down", "browse".
+    callback button(string);
+    callback cmd-edited(string);
+    callback target-edited(string);
+    callback hide-changed();
+    public function focus-list() {
+        hl.focus();
+    }
+    property <length> rh: root.font * 1.5;
+    property <int> psel: root.info.sel;
+    changed psel => {
+        // Keep the selected row in view.
+        if (self.psel >= 0) {
+            if (self.psel * self.rh < -hfl.content-y) {
+                hfl.content-y = -self.psel * self.rh;
+            } else if ((self.psel + 1) * self.rh > -hfl.content-y + hfl.height) {
+                hfl.content-y = hfl.height - (self.psel + 1) * self.rh;
+            }
+        }
+    }
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - box.width) / 2;
+        y: max(10px, (root.height - box.height) / 3);
+        width: box.width;
+        height: box.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta, hl.has-focus)) {
+                return accept;
+            }
+            reject
+        }
+        box := Rectangle {
+            width: min(720px, root.width - 40px);
+            height: min(bl.preferred-height, root.height - 20px);
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            bl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Change directory menu"; color: Theme.text; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Directory menu:"; color: Theme.text; vertical-alignment: center; }
+                            DlgBtn { label: "↑"; clicked => { root.button("up"); } }
+                            DlgBtn { label: "↓"; clicked => { root.button("down"); } }
+                            Text { text: root.info.count; color: Theme.text; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; }
+                        }
+                        Rectangle {
+                            height: 14 * root.rh;
+                            background: Theme.field;
+                            border-width: hl.has-focus ? 2px : 1px;
+                            border-color: hl.has-focus ? Theme.active : Theme.border;
+                            hl := FocusScope { }
+                            hfl := Flickable {
+                                x: 2px;
+                                y: 2px;
+                                width: parent.width - 4px;
+                                height: parent.height - 4px;
+                                content-height: root.info.rows.length * root.rh;
+                                for r[i] in root.info.rows: Rectangle {
+                                    y: i * root.rh;
+                                    height: root.rh;
+                                    background: i == root.info.sel ? (hl.has-focus ? Theme.active : Theme.hover) : transparent;
+                                    Text {
+                                        x: 6px + r.depth * 2 * root.font;
+                                        text: r.text;
+                                        color: i == root.info.sel && hl.has-focus ? #ffffff : Theme.text;
+                                        font-weight: r.submenu ? 700 : 400;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        clicked => { hl.focus(); root.select(i); }
+                                        double-clicked => { root.double(i); }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Command:"; color: Theme.text; vertical-alignment: center; min-width: 8 * root.font; }
+                            LineEdit {
+                                enabled: root.info.item;
+                                text <=> root.cmd;
+                                edited(t) => { root.cmd-edited(t); }
+                            }
+                            DlgBtn { label: "…"; clicked => { root.button("browse"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Target path:"; color: Theme.text; vertical-alignment: center; min-width: 8 * root.font; }
+                            LineEdit {
+                                enabled: root.info.item;
+                                text <=> root.target;
+                                edited(t) => { root.target-edited(t); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            CheckBox {
+                                text: "Hide menu items starting with this character:";
+                                checked <=> root.hide-on;
+                                toggled => { root.hide-changed(); }
+                            }
+                            LineEdit {
+                                width: 3 * root.font;
+                                text <=> root.hide-char;
+                                edited => { root.hide-changed(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: "Double click menu item to hide/show it (add/remove the character)";
+                            color: Theme.text;
+                            font-size: root.font * 0.9;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        DlgBtn { label: "Add Item…"; clicked => { root.button("add"); } }
+                        DlgBtn { label: "Add submenu…"; clicked => { root.button("submenu"); } }
+                        DlgBtn { label: "Delete Item"; clicked => { root.button("delete"); } }
+                        DlgBtn { label: "Change Title…"; clicked => { root.button("title"); } }
+                        Rectangle { vertical-stretch: 1; }
+                        DlgBtn { label: "OK"; focused: true; clicked => { root.button("ok"); } }
+                        DlgBtn { label: "Cancel"; clicked => { root.button("cancel"); } }
+                        DlgBtn { label: "Help"; clicked => { root.button("help"); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export struct KbKey {
+    label: string,
+    combo: string,
+}
+
+export struct KbRow {
+    label: string,
+    keys: [KbKey],
+}
+
+export struct KbInfo {
+    open: bool,
+    key-names: [string],
+    alt: int,
+    ctrl: int,
+    qs-names: [string],
+    qs: int,
+    fn-note: bool,
+    error: string,
+    conflicts: [string],
+    rows: [KbRow],
+    /// Add key…: waiting for the key for `capture-label`.
+    capture: bool,
+    capture-label: string,
+    capture-note: string,
+}
+
+export component KeyboardDialog inherits Rectangle {
+    in property <KbInfo> info;
+    in property <length> font;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    /// "close", "reset", "open-settings", "cancel-capture".
+    callback button(string);
+    callback remove(string);
+    callback add(int);
+    callback mods-changed(int, int, int);
+    public function focus-it() {
+        kfs.focus();
+    }
+    background: #00000040;
+    TouchArea { }
+    kfs := FocusScope {
+        x: (root.width - kbox.width) / 2;
+        y: max(10px, (root.height - kbox.height) / 3);
+        width: kbox.width;
+        height: kbox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        kbox := Rectangle {
+            width: min(760px, root.width - 40px);
+            height: min(kl.preferred-height, root.height - 20px);
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            kl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Keyboard"; color: Theme.text; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Alt key (TC Alt)"; color: Theme.text; vertical-alignment: center; min-width: 11 * root.font; }
+                    alt := Combo {
+                        model: root.info.key-names;
+                        index: root.info.alt;
+                        selected => { root.mods-changed(alt.current-index, ctrl.current-index, qs.current-index); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Ctrl key (TC Ctrl)"; color: Theme.text; vertical-alignment: center; min-width: 11 * root.font; }
+                    ctrl := Combo {
+                        model: root.info.key-names;
+                        index: root.info.ctrl;
+                        selected => { root.mods-changed(alt.current-index, ctrl.current-index, qs.current-index); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Quick search"; color: Theme.text; vertical-alignment: center; min-width: 11 * root.font; }
+                    qs := Combo {
+                        model: root.info.qs-names;
+                        index: root.info.qs;
+                        selected => { root.mods-changed(alt.current-index, ctrl.current-index, qs.current-index); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.info.fn-note: Text {
+                    text: "Fn: on keyboards where the F-keys need Fn, Fn+F5 then gives Alt+F5 (or Ctrl+F5); switch the F-keys to standard function keys in System Settings → Keyboard. Fn shortcuts macOS uses (Fn+E, Fn+F, Fn+Q…) stay with macOS.";
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    font-size: root.font * 0.9;
+                }
+                if root.info.error != "": Text { text: root.info.error; color: Theme.error; wrap: word-wrap; }
+                if root.info.conflicts.length > 0: Rectangle {
+                    background: Theme.tip;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+                        for c in root.info.conflicts: Text { text: c; color: Theme.text; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: start;
+                            DlgBtn { label: "Open Keyboard Shortcuts"; clicked => { root.button("open-settings"); } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Command"; color: Theme.text; font-weight: 700; width: 18 * root.font; }
+                    Text { text: "Keys"; color: Theme.text; font-weight: 700; }
+                }
+                ScrollView {
+                    height: min(20 * root.font * 1.9, root.height * 0.5);
+                    VerticalLayout {
+                        for r[i] in root.info.rows: HorizontalLayout {
+                            spacing: 8px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            Text { text: r.label; color: Theme.text; width: 18 * root.font; overflow: elide; vertical-alignment: center; }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                horizontal-stretch: 1;
+                                for k in r.keys: Rectangle {
+                                    border-radius: 3px;
+                                    background: Theme.soft;
+                                    border-width: 1px;
+                                    border-color: Theme.soft-border;
+                                    width: kt.preferred-width + 26px;
+                                    kt := Text { x: 6px; text: k.label; color: Theme.text; vertical-alignment: center; }
+                                    Text {
+                                        x: parent.width - 16px;
+                                        text: "×";
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        TouchArea { clicked => { root.remove(k.combo); } }
+                                    }
+                                }
+                            }
+                            DlgBtn { label: "Add key…"; clicked => { root.add(i); } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "Reset to TC defaults"; clicked => { root.button("reset"); } }
+                    DlgBtn { label: "Close"; focused: true; clicked => { root.button("close"); } }
+                }
+            }
+        }
+    }
+    // Add key…: waits for the new key (keys reach `key` above).
+    if root.info.capture: Rectangle {
+        background: #00000040;
+        TouchArea { }
+        Rectangle {
+            width: 380px;
+            height: cl.preferred-height;
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            cl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Add key"; color: Theme.text; font-weight: 700; }
+                Text { text: "Press the new key for:"; color: Theme.text; }
+                Text { text: root.info.capture-label; color: Theme.text; font-weight: 700; }
+                Text { text: root.info.capture-note; color: Theme.text; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    DlgBtn { label: "Cancel"; clicked => { root.button("cancel-capture"); } }
+                }
+            }
+        }
+    }
+}
+
+export struct ColorWell {
+    id: string,
+    label: string,
+    color: color,
+    enabled: bool,
+}
+
+/// A row of the Colors Example box, drawn like a panel row.
+export struct ExRow {
+    text: string,
+    fg: color,
+    bg: color,
+    framed: bool,
+    frame: color,
+}
+
+export struct ColorInfo {
+    wells: [ColorWell],
+    own: bool,
+    inverted: bool,
+    by-type: bool,
+    example-bg: color,
+    example: [ExRow],
+}
+
+export struct TypeRow {
+    text: string,
+    color: color,
+}
+
+export struct TypeInfo {
+    open: bool,
+    rows: [TypeRow],
+    sel: int,
+    bg: color,
+    cursor: color,
+}
+
+export struct RuleInfo {
+    open: bool,
+    title: string,
+    color: color,
+}
+
+/// A color well: a swatch that opens the system color picker.
+component Well inherits Rectangle {
+    in property <color> value;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 34px;
+    height: 20px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: self.value;
+    opacity: self.enabled ? 1 : 0.4;
+    TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+export struct OptInfo {
+    open: bool,
+    /// Storage: 0 Portable, 1 System.
+    storage: int,
+    storage-dir: string,
+    storage-note: string,
+    portable-ok: bool,
+    portable-label: string,
+    system-label: string,
+    /// 0 system, 1 application, 2 terminal command.
+    editor: int,
+    app-path: string,
+    fonts: [string],
+    family: int,
+    icon-names: [string],
+    icons: int,
+    folder-names: [string],
+    folder: int,
+    folder-on: bool,
+    linux: bool,
+    cmdline: bool,
+    fkeys: bool,
+    drives: bool,
+    head: bool,
+    tabs: bool,
+    foot: bool,
+    menu-names: [string],
+    menu-on: [bool],
+    outputs: [string],
+    output: int,
+    outputs-ready: bool,
+}
+
+/// A volume of Options > Search: its line, its check box (`fixed`: the startup disk, always
+/// on) and, for a network volume, Refresh now.
+export struct SearchVolRow {
+    text: string,
+    on: bool,
+    fixed: bool,
+    network: bool,
+    refresh-ok: bool,
+}
+
+/// Options > Search (the index), as the webview's Search section.
+export struct OptSearch {
+    index: bool,
+    info: string,
+    vols: [SearchVolRow],
+    defaults: string,
+    excludes: [string],
+    archives: bool,
+    net-archives: bool,
+    denied: [string],
+    unreadable: [string],
+    fda: bool,
+    on: bool,
+}
+
+component OptSection inherits VerticalLayout {
+    in property <string> title;
+    spacing: 4px;
+    padding-top: 6px;
+    Text { text: root.title; color: Theme.text; font-weight: 700; }
+    @children
+}
+
+component OptCheck inherits Check {
+    in property <string> id;
+    callback set(string, int);
+    toggled => { self.set(self.id, self.checked ? 1 : 0); }
+}
+
+export component OptionsDialog inherits Rectangle {
+    in property <OptInfo> info;
+    in property <length> font;
+    in-out property <string> term;
+    in-out property <string> font-size;
+    in property <ColorInfo> colors;
+    in property <OptSearch> search;
+    in-out property <string> s-gz;
+    in-out property <string> s-hours;
+    in-out property <string> s-unload;
+    in property <TypeInfo> types;
+    in property <RuleInfo> rule;
+    in-out property <string> rule-masks;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    /// A control changed: its id and the new index (0/1 for a check box).
+    callback set(string, int);
+    /// "ok", "cancel", "choose".
+    callback button(string);
+    /// Colors: "pick:<key>", "own", "inverted", "bytype", "types", "reset".
+    callback color-set(string, bool);
+    /// "add", "edit", "delete", "up", "down", "ok", "cancel".
+    callback types-button(string);
+    callback types-select(int);
+    callback types-double(int);
+    /// "color", "ok", "cancel".
+    callback rule-button(string);
+    public function focus-it() {
+        ofs.focus();
+    }
+    public function focus-types() {
+        tfs.focus();
+    }
+    public function focus-rule() {
+        rme.focus();
+    }
+    property <length> label-w: 13 * root.font;
+    background: #00000040;
+    TouchArea { }
+    ofs := FocusScope {
+        x: (root.width - obox.width) / 2;
+        y: max(10px, (root.height - obox.height) / 3);
+        width: obox.width;
+        height: obox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        obox := Rectangle {
+            width: min(720px, root.width - 40px);
+            height: min(ol.preferred-height + 400px, root.height - 20px);
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Options"; color: Theme.text; font-weight: 700; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    ol := VerticalLayout {
+                        spacing: 6px;
+                        padding-right: 14px;
+                        OptSection {
+                            title: "Storage";
+                            Radio {
+                                text: root.info.portable-label;
+                                checked: root.info.storage == 0;
+                                opacity: root.info.portable-ok ? 1 : 0.4;
+                                clicked => { if (root.info.portable-ok) { root.set("storage", 0); } }
+                            }
+                            Radio {
+                                text: root.info.system-label;
+                                checked: root.info.storage == 1;
+                                clicked => { root.set("storage", 1); }
+                            }
+                            Text { text: root.info.storage-dir; color: Theme.text; wrap: word-wrap; }
+                            if root.info.storage-note != "": Text { text: root.info.storage-note; color: Theme.text; wrap: word-wrap; }
+                            HorizontalLayout {
+                                alignment: start;
+                                DlgBtn { label: "Apply"; clicked => { root.button("storage-apply"); } }
+                            }
+                        }
+                        OptSection {
+                            title: "Editor (F4)";
+                            Radio {
+                                text: "System default (VS Code if installed, else TextEdit)";
+                                checked: root.info.editor == 0;
+                                clicked => { root.set("editor", 0); }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Radio {
+                                    text: "Application:";
+                                    checked: root.info.editor == 1;
+                                    clicked => { root.set("editor", 1); }
+                                }
+                                LineEdit { read-only: true; text: root.info.app-path; }
+                                DlgBtn { label: "Choose…"; clicked => { root.button("choose"); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Radio {
+                                    text: "Terminal command:";
+                                    checked: root.info.editor == 2;
+                                    clicked => { root.set("editor", 2); }
+                                }
+                                LineEdit {
+                                    placeholder-text: "nano";
+                                    text <=> root.term;
+                                    edited => { root.set("editor", 2); }
+                                }
+                            }
+                        }
+                        OptSection {
+                            title: "Colors";
+                            HorizontalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    for w in root.colors.wells: HorizontalLayout {
+                                        spacing: 8px;
+                                        Well {
+                                            value: w.color;
+                                            enabled: w.enabled;
+                                            clicked => { root.color-set("pick:" + w.id, true); }
+                                        }
+                                        Text { text: w.label; color: Theme.text; vertical-alignment: center; }
+                                        if w.id == "cursorFont": Check {
+                                            text: "use the file's color";
+                                            on: root.colors.own;
+                                            toggled => { root.color-set("own", self.checked); }
+                                        }
+                                    }
+                                    Check {
+                                        text: "Use inverted cursor";
+                                        on: root.colors.inverted;
+                                        toggled => { root.color-set("inverted", self.checked); }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Check {
+                                            text: "Define colors by file type";
+                                            on: root.colors.by-type;
+                                            toggled => { root.color-set("bytype", self.checked); }
+                                        }
+                                        DlgBtn { label: "Define colors by file type…"; clicked => { root.color-set("types", true); } }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        DlgBtn { label: "Reset to defaults"; clicked => { root.color-set("reset", true); } }
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    Text { text: "Example:"; color: Theme.text; }
+                                    Rectangle {
+                                        width: 12 * root.font;
+                                        height: 4 * root.font * 1.5 + 8px;
+                                        background: root.colors.example-bg;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        for r[i] in root.colors.example: Rectangle {
+                                            x: 4px;
+                                            y: 4px + i * root.font * 1.5;
+                                            width: parent.width - 8px;
+                                            height: root.font * 1.5;
+                                            background: r.bg;
+                                            border-width: r.framed ? 1px : 0px;
+                                            border-color: r.frame;
+                                            Text { x: 4px; text: r.text; color: r.fg; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        OptSection {
+                            title: "View";
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "Font:"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                                Combo {
+                                    model: root.info.fonts;
+                                    index: root.info.family;
+                                    selected => { root.set("family", self.current-index); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "Font size (12–24):"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                                LineEdit { text <=> root.font-size; width: 5 * root.font; input-type: number; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "Icons:"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                                Combo {
+                                    model: root.info.icon-names;
+                                    index: root.info.icons;
+                                    selected => { root.set("icons", self.current-index); }
+                                }
+                            }
+                            if !root.info.linux: HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "Folder icon (Finder icons):"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                                Combo {
+                                    enabled: root.info.folder-on;
+                                    model: root.info.folder-names;
+                                    index: root.info.folder;
+                                    selected => { root.set("folder", self.current-index); }
+                                }
+                            }
+                            OptCheck { id: "cmdline"; text: "Show command line"; on: root.info.cmdline; set(i, n) => { root.set(i, n); } }
+                            OptCheck { id: "fkeys"; text: "Show function key bar"; on: root.info.fkeys; set(i, n) => { root.set(i, n); } }
+                            OptCheck { id: "drives"; text: "Show drive button bar"; on: root.info.drives; set(i, n) => { root.set(i, n); } }
+                            OptCheck { id: "head"; text: "Show panel header (drive list, free space, path)"; on: root.info.head; set(i, n) => { root.set(i, n); } }
+                            OptCheck { id: "tabs"; text: "Show sort tabs (Name, Ext, Size, Date)"; on: root.info.tabs; set(i, n) => { root.set(i, n); } }
+                            OptCheck { id: "foot"; text: "Show panel status line"; on: root.info.foot; set(i, n) => { root.set(i, n); } }
+                        }
+                        OptSection {
+                            title: "Right-click menu";
+                            for name[i] in root.info.menu-names: OptCheck {
+                                id: "menu:" + i;
+                                text: name;
+                                on: root.info.menu-on[i];
+                                set(id, n) => { root.set(id, n); }
+                            }
+                        }
+                        OptSection {
+                            title: "Audio";
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "Output device"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                                Combo {
+                                    enabled: root.info.outputs-ready;
+                                    model: root.info.outputs;
+                                    index: root.info.output;
+                                    selected => { root.set("output", self.current-index); }
+                                }
+                            }
+                        }
+                        // Search (indexing) stays last: it is the longest section.
+                        OptSection {
+                            title: "Search";
+                            OptCheck {
+                                id: "s-index";
+                                text: "Index while fxfm is running";
+                                on: root.search.index;
+                                set(id, n) => { root.set(id, n); }
+                            }
+                            Text { text: "Off: no index is built or used, and searches walk the chosen folder."; color: Theme.border; wrap: word-wrap; }
+                            if root.search.info != "": Text { text: root.search.info; color: Theme.border; wrap: word-wrap; }
+                            Text { text: "Volumes"; color: Theme.text; }
+                            for v[i] in root.search.vols: HorizontalLayout {
+                                spacing: 8px;
+                                OptCheck {
+                                    id: "s-vol:" + i;
+                                    text: v.text;
+                                    on: v.on;
+                                    enabled: !v.fixed;
+                                    set(id, n) => { root.set(id, n); }
+                                }
+                                if v.network: DlgBtn {
+                                    label: "Refresh now";
+                                    enabled: v.refresh-ok;
+                                    clicked => { root.button("s-refresh:" + i); }
+                                }
+                                Rectangle { }
+                            }
+                            Text { text: "Excluded folders"; color: Theme.text; }
+                            if root.search.defaults != "": Text { text: root.search.defaults; color: Theme.border; wrap: word-wrap; }
+                            for x[i] in root.search.excludes: HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: x; color: Theme.text; overflow: elide; vertical-alignment: center; }
+                                DlgBtn { label: "Remove"; clicked => { root.button("s-unex:" + i); } }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                DlgBtn { label: "Add folder…"; clicked => { root.button("s-addex"); } }
+                            }
+                            OptCheck {
+                                id: "s-archives";
+                                text: "Index files inside archives";
+                                on: root.search.archives;
+                                set(id, n) => { root.set(id, n); }
+                            }
+                            Text { text: "Turning this on re-reads every indexed volume; turning it off drops the archive entries. Changing the options below re-reads only the archives they affect."; color: Theme.border; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Text { text: "Skip tar.gz/gz larger than"; color: Theme.text; vertical-alignment: center; }
+                                LineEdit { width: 70px; text <=> root.s-gz; }
+                                Text { text: "MB"; color: Theme.text; vertical-alignment: center; }
+                            }
+                            OptCheck {
+                                id: "s-netarch";
+                                text: "Also read archives on network volumes";
+                                on: root.search.net-archives;
+                                set(id, n) => { root.set(id, n); }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Text { text: "Refresh network volumes every"; color: Theme.text; vertical-alignment: center; }
+                                LineEdit { width: 60px; text <=> root.s-hours; }
+                                Text { text: "hours (0 = only by hand)"; color: Theme.text; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                Text { text: "Free the index memory"; color: Theme.text; vertical-alignment: center; }
+                                LineEdit { width: 60px; text <=> root.s-unload; }
+                                Text { text: "seconds after Find files closes (0 = keep it loaded)"; color: Theme.text; vertical-alignment: center; }
+                            }
+                            Text { text: "The index is read from disk again when Find files opens; changes made meanwhile are caught up."; color: Theme.border; wrap: word-wrap; }
+                            if root.search.denied.length > 0: Text { text: "Folders macOS privacy protection blocked (skipped; Full Disk Access opens them):"; color: Theme.border; wrap: word-wrap; }
+                            for d in root.search.denied: Text { text: d; color: Theme.text; overflow: elide; }
+                            if root.search.denied.length > 0: HorizontalLayout {
+                                alignment: start;
+                                DlgBtn { label: "Retry"; enabled: root.search.on; clicked => { root.button("s-retry"); } }
+                            }
+                            if root.search.unreadable.length > 0: Text { text: "Not readable (permissions; skipped):"; color: Theme.border; }
+                            for d in root.search.unreadable: Text { text: d; color: Theme.text; overflow: elide; }
+                            if root.search.fda: Text { text: "Some folders were skipped: Full Disk Access is needed for a complete index."; color: Theme.border; wrap: word-wrap; }
+                            if root.search.fda: HorizontalLayout {
+                                alignment: start;
+                                DlgBtn { label: "Open Privacy settings"; clicked => { root.button("s-privacy"); } }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                DlgBtn { label: "Rebuild index"; enabled: root.search.on; clicked => { root.button("s-rebuild"); } }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "OK"; focused: true; clicked => { root.button("ok"); } }
+                    DlgBtn { label: "Cancel"; clicked => { root.button("cancel"); } }
+                }
+            }
+        }
+    }
+    // "Define colors by file type": keys reach `key` above.
+    Rectangle {
+        visible: root.types.open;
+        background: #00000040;
+        TouchArea { }
+        tfs := FocusScope {
+            x: (parent.width - tbox.width) / 2;
+            y: max(10px, (parent.height - tbox.height) / 3);
+            width: tbox.width;
+            height: tbox.height;
+            capture-key-pressed(e) => {
+                if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                    return accept;
+                }
+                reject
+            }
+            tbox := Rectangle {
+                width: min(640px, root.width - 60px);
+                height: tl.preferred-height;
+                background: Theme.chrome;
+                border-width: 1px;
+                border-color: Theme.border;
+                drop-shadow-blur: 12px;
+                drop-shadow-color: #00000080;
+                tl := VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text { text: "Define colors by file type"; color: Theme.text; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+                            Text { text: "First matching rule wins (files and folders):"; color: Theme.text; }
+                            Rectangle {
+                                height: 12 * root.font * 1.5 + 4px;
+                                background: root.types.bg;
+                                border-width: tfs.has-focus ? 2px : 1px;
+                                border-color: tfs.has-focus ? Theme.active : Theme.border;
+                                Flickable {
+                                    x: 2px;
+                                    y: 2px;
+                                    width: parent.width - 4px;
+                                    height: parent.height - 4px;
+                                    content-height: root.types.rows.length * root.font * 1.5;
+                                    for r[i] in root.types.rows: Rectangle {
+                                        y: i * root.font * 1.5;
+                                        height: root.font * 1.5;
+                                        background: i == root.types.sel ? root.types.cursor : transparent;
+                                        Text {
+                                            x: 6px;
+                                            width: parent.width - 12px;
+                                            text: r.text;
+                                            color: r.color;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                        TouchArea {
+                                            clicked => { tfs.focus(); root.types-select(i); }
+                                            double-clicked => { root.types-double(i); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            DlgBtn { label: "Add…"; clicked => { root.types-button("add"); } }
+                            DlgBtn { label: "Edit…"; clicked => { root.types-button("edit"); } }
+                            DlgBtn { label: "Delete"; clicked => { root.types-button("delete"); } }
+                            DlgBtn { label: "Move up"; clicked => { root.types-button("up"); } }
+                            DlgBtn { label: "Move down"; clicked => { root.types-button("down"); } }
+                            Rectangle { vertical-stretch: 1; }
+                            DlgBtn { label: "OK"; focused: true; clicked => { root.types-button("ok"); } }
+                            DlgBtn { label: "Cancel"; clicked => { root.types-button("cancel"); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Add… / Edit… a rule.
+    Rectangle {
+        visible: root.rule.open;
+        background: #00000040;
+        TouchArea { }
+        FocusScope {
+            x: (parent.width - rbox.width) / 2;
+            y: max(10px, (parent.height - rbox.height) / 3);
+            width: rbox.width;
+            height: rbox.height;
+            capture-key-pressed(e) => {
+                if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                    return accept;
+                }
+                reject
+            }
+            rbox := Rectangle {
+                width: 460px;
+                height: rl.preferred-height;
+                background: Theme.chrome;
+                border-width: 1px;
+                border-color: Theme.border;
+                drop-shadow-blur: 12px;
+                drop-shadow-color: #00000080;
+                rl := VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text { text: root.rule.title; color: Theme.text; font-weight: 700; }
+                    Text { text: "File types (masks):"; color: Theme.text; }
+                    rme := LineEdit { text <=> root.rule-masks; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text { text: "Color:"; color: Theme.text; vertical-alignment: center; }
+                        Well { value: root.rule.color; clicked => { root.rule-button("color"); } }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        DlgBtn { label: "OK"; focused: root.rule-masks != ""; clicked => { root.rule-button("ok"); } }
+                        DlgBtn { label: "Cancel"; clicked => { root.rule-button("cancel"); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export struct PackInfo {
+    open: bool,
+    text: string,
+    formats: [string],
+    format: int,
+    /// Only ZIP can be encrypted.
+    can-encrypt: bool,
+    encrypt: bool,
+    /// 0 AES-256, 1 ZipCrypto.
+    method: int,
+    linux: bool,
+    error: string,
+}
+
+/// Alt+F5 Pack files.
+export component PackDialog inherits Rectangle {
+    in property <PackInfo> info;
+    in property <length> font;
+    in-out property <string> target;
+    in-out property <string> pw;
+    in-out property <string> pw2;
+    in property <int> sel-start;
+    in property <int> sel-end;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    /// "format", "encrypt", "method" (with the index or 0/1), "target", "ok", "cancel".
+    callback set(string, int);
+    public function focus-it() {
+        pte.focus();
+        pte.set-selection-offsets(root.sel-start, root.sel-end);
+    }
+    property <length> label-w: 10 * root.font;
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - pbox.width) / 2;
+        y: max(10px, (root.height - pbox.height) / 3);
+        width: pbox.width;
+        height: pbox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        pbox := Rectangle {
+            width: min(620px, root.width - 40px);
+            height: pl.preferred-height;
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            pl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Pack files"; color: Theme.text; font-weight: 700; }
+                Text { text: root.info.text; color: Theme.text; wrap: word-wrap; }
+                pte := LineEdit {
+                    text <=> root.target;
+                    edited => { root.set("target", 0); }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Format"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                    Combo {
+                        model: root.info.formats;
+                        index: root.info.format;
+                        selected => { root.set("format", self.current-index); }
+                    }
+                }
+                if root.info.can-encrypt: Check {
+                    text: "Encrypt with a password";
+                    on: root.info.encrypt;
+                    toggled => { root.set("encrypt", self.checked ? 1 : 0); }
+                }
+                if root.info.encrypt: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Password"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                        LineEdit { input-type: password; text <=> root.pw; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Repeat password"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                        LineEdit { input-type: password; text <=> root.pw2; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Encryption"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+                        Combo {
+                            model: ["AES-256 (secure)", "ZipCrypto (opens everywhere, weak)"];
+                            index: root.info.method;
+                            selected => { root.set("method", self.current-index); }
+                        }
+                    }
+                    Text {
+                        text: root.info.linux ? "Some archive tools cannot open AES-256 zips; fxfm and 7-Zip can." : "AES-256 zips do not open with a double-click in Finder; use fxfm, Keka or 7-Zip.";
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        font-size: root.font * 0.9;
+                    }
+                }
+                if root.info.error != "": Text { text: root.info.error; color: Theme.error; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "OK"; focused: true; clicked => { root.set("ok", 0); } }
+                    DlgBtn { label: "Cancel"; clicked => { root.set("cancel", 0); } }
+                }
+            }
+        }
+    }
+}
+
+export struct SecretInfo {
+    open: bool,
+    title: string,
+    /// Red line on top (a retry).
+    retry: string,
+    /// The text above each hidden field (1 to 3).
+    labels: [string],
+    /// The checkbox's label; empty: none.
+    check: string,
+    checked: bool,
+    error: string,
+}
+
+/// Password, passphrase and master password questions.
+export component SecretDialog inherits Rectangle {
+    in property <SecretInfo> info;
+    in-out property <string> pw0;
+    in-out property <string> pw1;
+    in-out property <string> pw2;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    /// "ok", "cancel", "check" (0/1).
+    callback set(string, int);
+    public function focus-it() {
+        f0.focus();
+    }
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - sbox.width) / 2;
+        y: max(10px, (root.height - sbox.height) / 3);
+        width: sbox.width;
+        height: sbox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        sbox := Rectangle {
+            width: min(480px, root.width - 40px);
+            height: sl.preferred-height;
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            sl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: root.info.title; color: Theme.text; font-weight: 700; }
+                if root.info.retry != "": Text { text: root.info.retry; color: Theme.error; wrap: word-wrap; }
+                Text { text: root.info.labels.length > 0 ? root.info.labels[0] : ""; color: Theme.text; wrap: word-wrap; }
+                f0 := LineEdit { input-type: password; text <=> root.pw0; }
+                if root.info.labels.length > 1: VerticalLayout {
+                    spacing: 8px;
+                    Text { text: root.info.labels[1]; color: Theme.text; wrap: word-wrap; }
+                    LineEdit { input-type: password; text <=> root.pw1; }
+                }
+                if root.info.labels.length > 2: VerticalLayout {
+                    spacing: 8px;
+                    Text { text: root.info.labels[2]; color: Theme.text; wrap: word-wrap; }
+                    LineEdit { input-type: password; text <=> root.pw2; }
+                }
+                if root.info.check != "": Check {
+                    text: root.info.check;
+                    on: root.info.checked;
+                    toggled => { root.set("check", self.checked ? 1 : 0); }
+                }
+                if root.info.error != "": Text { text: root.info.error; color: Theme.error; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "OK"; focused: true; clicked => { root.set("ok", 0); } }
+                    DlgBtn { label: "Cancel"; clicked => { root.set("cancel", 0); } }
+                }
+            }
+        }
+    }
+}
+
+export struct SrvRow {
+    twisty: string,
+    text: string,
+    depth: int,
+    folder: bool,
+}
+
+export struct SrvCfgInfo {
+    open: bool,
+    rows: [SrvRow],
+    sel: int,
+    can-connect: bool,
+    can-disconnect: bool,
+    can-duplicate: bool,
+    can-edit: bool,
+}
+
+/// Ctrl+F Connect to server.
+export component ServersDialog inherits Rectangle {
+    in property <SrvCfgInfo> info;
+    in property <length> font;
+    /// A key before the focused control sees it; `on-list`: the list has the focus.
+    callback key(string, bool, bool, bool, bool, bool) -> bool;
+    callback pick(int, bool);
+    callback button(string);
+    public function focus-list() {
+        sl.focus();
+    }
+    property <length> rh: root.font * 1.6;
+    property <int> psel: root.info.sel;
+    changed psel => {
+        if (self.psel >= 0) {
+            if (self.psel * self.rh < -sfl.content-y) {
+                sfl.content-y = -self.psel * self.rh;
+            } else if ((self.psel + 1) * self.rh > -sfl.content-y + sfl.height) {
+                sfl.content-y = sfl.height - (self.psel + 1) * self.rh;
+            }
+        }
+    }
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - cbox.width) / 2;
+        y: max(10px, (root.height - cbox.height) / 3);
+        width: cbox.width;
+        height: cbox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta, sl.has-focus)) {
+                return accept;
+            }
+            reject
+        }
+        cbox := Rectangle {
+            width: min(760px, root.width - 40px);
+            height: min(560px, root.height - 20px);
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Connect to server"; color: Theme.text; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        Text { text: "Servers:"; color: Theme.text; }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.field;
+                            border-width: sl.has-focus ? 2px : 1px;
+                            border-color: sl.has-focus ? Theme.active : Theme.border;
+                            sl := FocusScope { }
+                            sfl := Flickable {
+                                x: 2px;
+                                y: 2px;
+                                width: parent.width - 4px;
+                                height: parent.height - 4px;
+                                content-height: root.info.rows.length * root.rh;
+                                for r[i] in root.info.rows: Rectangle {
+                                    y: i * root.rh;
+                                    height: root.rh;
+                                    background: i == root.info.sel ? (sl.has-focus ? Theme.active : Theme.hover) : transparent;
+                                    Text {
+                                        x: 4px + r.depth * 16px;
+                                        width: 14px;
+                                        text: r.twisty;
+                                        color: i == root.info.sel && sl.has-focus ? #ffffff : Theme.text;
+                                        vertical-alignment: center;
+                                        TouchArea { clicked => { sl.focus(); root.pick(i, false); root.button("toggle"); } }
+                                    }
+                                    Text {
+                                        x: 20px + r.depth * 16px;
+                                        text: r.text;
+                                        color: i == root.info.sel && sl.has-focus ? #ffffff : Theme.text;
+                                        font-weight: r.folder ? 700 : 400;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        x: 20px + r.depth * 16px;
+                                        width: parent.width - self.x;
+                                        clicked => { sl.focus(); root.pick(i, false); }
+                                        double-clicked => { root.pick(i, true); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        DlgBtn { label: "Connect"; focused: true; enabled: root.info.can-connect; clicked => { root.button("connect"); } }
+                        if root.info.can-disconnect: DlgBtn { label: "Disconnect"; clicked => { root.button("disconnect"); } }
+                        DlgBtn { label: "New connection…"; clicked => { root.button("new"); } }
+                        DlgBtn { label: "New URL…"; clicked => { root.button("url"); } }
+                        DlgBtn { label: "Duplicate entry…"; enabled: root.info.can-duplicate; clicked => { root.button("duplicate"); } }
+                        DlgBtn { label: "New group…"; clicked => { root.button("group"); } }
+                        DlgBtn { label: "Edit…"; enabled: root.info.can-edit; clicked => { root.button("edit"); } }
+                        DlgBtn { label: "Delete"; enabled: root.info.can-edit; clicked => { root.button("delete"); } }
+                        DlgBtn { label: "Encrypt…"; clicked => { root.button("encrypt"); } }
+                        Rectangle { vertical-stretch: 1; }
+                        DlgBtn { label: "Cancel"; clicked => { root.button("cancel"); } }
+                        DlgBtn { label: "Help"; clicked => { root.button("help"); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export struct SrvFormInfo {
+    open: bool,
+    protocol: int,
+    auth: int,
+    encoding: int,
+    smb: bool,
+    ssh: bool,
+    ftp: bool,
+    key-row: bool,
+    save-row: bool,
+    local-row: bool,
+    kerberos: bool,
+    save: bool,
+    legacy: bool,
+    passive: bool,
+    auto: bool,
+    secret-placeholder: string,
+    user-placeholder: string,
+    remote-label: string,
+    error: string,
+}
+
+component FormRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-w;
+    spacing: 6px;
+    Text { text: root.label; color: Theme.text; vertical-alignment: center; width: root.label-w; }
+    @children
+}
+
+/// Ctrl+F > New connection / Edit: one server entry.
+export component ServerForm inherits Rectangle {
+    in property <SrvFormInfo> info;
+    in property <length> font;
+    in-out property <string> name;
+    in-out property <string> host;
+    in-out property <string> port;
+    in-out property <string> user;
+    in-out property <string> share;
+    in-out property <string> key-path;
+    in-out property <string> secret;
+    in-out property <string> remote;
+    in-out property <string> local;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback set(string, int);
+    public function focus-it() {
+        fname.focus();
+    }
+    property <length> lw: 9 * root.font;
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - ebox.width) / 2;
+        y: max(10px, (root.height - ebox.height) / 4);
+        width: ebox.width;
+        height: ebox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        ebox := Rectangle {
+            width: min(620px, root.width - 40px);
+            height: min(el.preferred-height, root.height - 20px);
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            el := VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                Text { text: "Edit connection"; color: Theme.text; font-weight: 700; }
+                FormRow { label: "Name:"; label-w: root.lw; fname := LineEdit { text <=> root.name; } }
+                FormRow {
+                    label: "Protocol:";
+                    label-w: root.lw;
+                    Combo {
+                        model: ["SFTP", "SCP", "FTP", "FTPS", "SMB (network share)"];
+                        index: root.info.protocol;
+                        selected => { root.set("protocol", self.current-index); }
+                    }
+                }
+                FormRow {
+                    label: "Host:";
+                    label-w: root.lw;
+                    LineEdit { text <=> root.host; }
+                    if root.info.smb: DlgBtn { label: "Browse…"; clicked => { root.set("browse", 0); } }
+                }
+                FormRow { label: "Port:"; label-w: root.lw; LineEdit { text <=> root.port; input-type: number; } }
+                FormRow { label: "User:"; label-w: root.lw; LineEdit { text <=> root.user; placeholder-text: root.info.user-placeholder; } }
+                if root.info.smb: FormRow {
+                    label: "Share:";
+                    label-w: root.lw;
+                    LineEdit { text <=> root.share; }
+                    DlgBtn { label: "Shares…"; clicked => { root.set("shares", 0); } }
+                }
+                if root.info.smb: FormRow {
+                    label: "";
+                    label-w: root.lw;
+                    Check {
+                        text: "Use the Kerberos ticket (kinit or Ticket Viewer) instead of a password";
+                        on: root.info.kerberos;
+                        toggled => { root.set("kerberos", self.checked ? 1 : 0); }
+                    }
+                }
+                if root.info.ssh: FormRow {
+                    label: "Authentication:";
+                    label-w: root.lw;
+                    Combo {
+                        model: ["Password", "Key file", "Key file + passphrase"];
+                        index: root.info.auth;
+                        selected => { root.set("auth", self.current-index); }
+                    }
+                }
+                if root.info.key-row: FormRow {
+                    label: "Key file:";
+                    label-w: root.lw;
+                    LineEdit { text <=> root.key-path; }
+                    DlgBtn { label: "Choose…"; clicked => { root.set("choose-key", 0); } }
+                    DlgBtn { label: "Import…"; clicked => { root.set("import-key", 0); } }
+                }
+                if root.info.save-row: FormRow {
+                    label: "";
+                    label-w: root.lw;
+                    Check {
+                        text: "Save password";
+                        on: root.info.save;
+                        toggled => { root.set("save", self.checked ? 1 : 0); }
+                    }
+                    LineEdit {
+                        input-type: password;
+                        text <=> root.secret;
+                        enabled: root.info.save;
+                        placeholder-text: root.info.secret-placeholder;
+                    }
+                }
+                FormRow { label: root.info.remote-label; label-w: root.lw; LineEdit { text <=> root.remote; } }
+                if root.info.local-row: FormRow {
+                    label: "Local dir:";
+                    label-w: root.lw;
+                    LineEdit { text <=> root.local; }
+                    DlgBtn { label: "Choose…"; clicked => { root.set("choose-local", 0); } }
+                }
+                if root.info.ssh: FormRow {
+                    label: "";
+                    label-w: root.lw;
+                    Check {
+                        text: "Allow legacy algorithms (ssh-rsa/SHA1)";
+                        on: root.info.legacy;
+                        toggled => { root.set("legacy", self.checked ? 1 : 0); }
+                    }
+                }
+                if root.info.ftp: FormRow {
+                    label: "";
+                    label-w: root.lw;
+                    Check {
+                        text: "Passive mode";
+                        on: root.info.passive;
+                        toggled => { root.set("passive", self.checked ? 1 : 0); }
+                    }
+                }
+                if root.info.ftp: FormRow {
+                    label: "Name encoding:";
+                    label-w: root.lw;
+                    Combo {
+                        model: ["UTF-8", "Windows-1250", "Latin-1"];
+                        index: root.info.encoding;
+                        selected => { root.set("encoding", self.current-index); }
+                    }
+                }
+                if root.info.smb: FormRow {
+                    label: "";
+                    label-w: root.lw;
+                    Check {
+                        text: "Connect at startup (with the saved password)";
+                        on: root.info.auto;
+                        toggled => { root.set("auto", self.checked ? 1 : 0); }
+                    }
+                }
+                if root.info.error != "": Text { text: root.info.error; color: Theme.error; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "OK"; focused: true; clicked => { root.set("ok", 0); } }
+                    DlgBtn { label: "Cancel"; clicked => { root.set("cancel", 0); } }
+                }
+            }
+        }
+    }
+}

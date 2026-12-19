@@ -1,0 +1,146 @@
+// F3 viewer window (crates/native/src/viewer.rs): text and hex as lines, images, and PDFs
+// with a Quick Look button, as the webview's ui/viewer.js.
+
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Theme, DlgBtn } from "common.slint";
+
+/// What the viewer shows. `kind`: 0 lines (text, hex), 1 image, 2 PDF, 3 nothing yet
+/// (loading, or an error in the status line). `hl-row`: the line of the last find match
+/// (-1: none), `hl-col` / `hl-len` its characters in that line.
+export struct ViewerInfo {
+    kind: int,
+    status: string,
+    find-open: bool,
+    hl-row: int,
+    hl-col: int,
+    hl-len: int,
+    max-chars: int,
+}
+
+export component ViewerWindow inherits Window {
+    preferred-width: 1000px;
+    preferred-height: 700px;
+    background: #000000;
+    forward-focus: kfs;
+    in property <string> caption;
+    title: root.caption;
+    in property <[string]> lines;
+    in property <ViewerInfo> info;
+    in property <image> picture;
+    in property <string> mono-font: "Menlo";
+    in property <length> font-size: 14px;
+    in property <length> chrome-font: 13px;
+    in-out property <string> find-text;
+    /// Changes when the find field opens: it takes the focus.
+    in property <int> find-seq;
+    /// Changes when the find field closes: the text takes the focus back.
+    in property <int> body-seq;
+    out property <length> line-h: round(root.font-size * 1.35 / 1px) * 1px;
+    out property <length> char-w: probe.preferred-width / 10;
+    out property <length> list-h: lv.visible-height;
+    in-out property <length> vy <=> lv.content-y;
+    in-out property <length> vx <=> lv.content-x;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback find-key(string, bool, bool, bool, bool) -> bool;
+    callback quick-look();
+
+    changed find-seq => { fe.focus(); fe.select-all(); }
+    changed body-seq => { kfs.focus(); }
+
+    probe := Text {
+        visible: false;
+        text: "MMMMMMMMMM";
+        font-family: root.mono-font;
+        font-size: root.font-size;
+    }
+
+    VerticalLayout {
+        kfs := FocusScope {
+            vertical-stretch: 1;
+            capture-key-pressed(e) => {
+                if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: #000000;
+                lv := ListView {
+                    visible: root.info.kind == 0;
+                    content-width: max(self.visible-width, root.info.max-chars * root.char-w + 20px);
+                    width: parent.width;
+                    height: parent.height;
+                    for line[i] in root.lines: Rectangle {
+                        height: root.line-h;
+                        min-width: root.info.max-chars * root.char-w + 20px;
+                        background: i == root.info.hl-row ? #1c2f4d : transparent;
+                        if i == root.info.hl-row: Rectangle {
+                            x: 10px + root.info.hl-col * root.char-w;
+                            width: max(1, root.info.hl-len) * root.char-w;
+                            background: Theme.active;
+                        }
+                        Text {
+                            x: 10px;
+                            text: line;
+                            color: #ffffff;
+                            font-family: root.mono-font;
+                            font-size: root.font-size;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.info.kind == 1: Image {
+                    source: root.picture;
+                    image-fit: contain;
+                    width: min(parent.width, root.picture.width * 1px);
+                    height: min(parent.height, root.picture.height * 1px);
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                if root.info.kind == 2: Rectangle {
+                    background: #ffffff;
+                    DlgBtn {
+                        x: parent.width - self.width - 24px;
+                        y: 8px;
+                        label: "Open in Quick Look";
+                        clicked => { root.quick-look(); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            visible: root.info.find-open;
+            height: root.info.find-open ? fe.preferred-height + 8px : 0px;
+            background: Theme.chrome;
+            FocusScope {
+                x: 8px;
+                y: 4px;
+                width: 260px;
+                height: fe.preferred-height;
+                capture-key-pressed(e) => {
+                    if (root.find-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                        return accept;
+                    }
+                    reject
+                }
+                fe := LineEdit {
+                    width: parent.width;
+                    text <=> root.find-text;
+                }
+            }
+        }
+        Rectangle {
+            height: st.preferred-height + 6px;
+            background: Theme.chrome;
+            st := Text {
+                x: 10px;
+                width: parent.width - 20px;
+                text: root.info.status;
+                color: Theme.text;
+                font-size: root.chrome-font;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

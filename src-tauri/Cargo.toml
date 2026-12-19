@@ -1,6 +1,6 @@
 [package]
 name = "fxfm"
-version = "0.1.37"
+version = "0.1.39"
 edition = "2021"
 
 [build-dependencies]
@@ -8,34 +8,20 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 fxfm-core = { path = "../crates/core" }
+fxfm-backend = { path = "../crates/backend" }
+fxfm-ui-model = { path = "../crates/ui-model" }
 tauri = { version = "2", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
-dirs = "7"
-libc = "0.2"
-notify = "8"
-sha2 = "0.10"
-base64 = "0.22"
-# F3 audio output (decoding is in fxfm-core).
-cpal = "0.18.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The GTK that Tauri itself uses on Linux (icon theme, clipboard, file chooser bits).
+# The GTK that Tauri itself uses on Linux (drag and drop out of the webview).
 gtk = "0.18"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-security-framework = "3"
-# Drag & drop: native drag-out of panel entries (file URLs and file promises), the drag image
-# and the modifier state at drop time.
+# The Fn key monitor (drag and drop is in fxfm-backend).
 block2 = "0.6"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSURL", "NSError", "NSOperation"] }
-objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSWorkspace", "objc2-core-graphics", "block2", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSFilePromiseProvider", "NSPasteboard", "NSBezierPath", "NSColor", "NSFont", "NSStringDrawing", "NSAttributedString", "NSFontManager", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2"] }
 
-[dev-dependencies]
-flate2 = "1"
-tar = "0.4"
-tempfile = "3"

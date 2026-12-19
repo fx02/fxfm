@@ -27,6 +27,7 @@ pub fn build(kind: ArchiveKind, path: &Path, items: &[Item]) {
             let (name, data) = items[0];
             make_gz(path, Some(name), data.unwrap_or_default());
         }
+        ArchiveKind::Iso => super::iso::testimg::make_iso(path, items),
     }
 }
 

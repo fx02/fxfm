@@ -2029,6 +2029,12 @@ test("searchSettingsPatch: 0 hours is kept (manual only); junk keeps the old val
   assert.equal(lib.searchSettingsPatch(s, { networkRefreshHours: "6" }).networkRefreshHours, 6);
   assert.equal(lib.searchSettingsPatch(s, { networkRefreshHours: "-1" }).networkRefreshHours, 24);
   assert.equal(lib.searchSettingsPatch(s, { networkRefreshHours: "x" }).networkRefreshHours, 24);
+  // Seconds the index stays in memory after Find files closes: 0-60, 0 = always loaded.
+  assert.equal(lib.searchSettingsPatch(s, {}).unloadSecs, 5);
+  assert.equal(lib.searchSettingsPatch(s, { unloadSecs: "0" }).unloadSecs, 0);
+  assert.equal(lib.searchSettingsPatch(s, { unloadSecs: "60" }).unloadSecs, 60);
+  assert.equal(lib.searchSettingsPatch(s, { unloadSecs: "61" }).unloadSecs, 5);
+  assert.equal(lib.searchSettingsPatch(s, { unloadSecs: "-1" }).unloadSecs, 5);
 });
 
 test("searchSettingsPatch: excludes are added once and removed; flags and index are set", () => {

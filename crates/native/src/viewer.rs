@@ -1,0 +1,610 @@
+//! F3 (phase 8): the viewer window, as the webview's `ui/viewer.js`. Text and hex dumps are
+//! lines (Ctrl+F finds, 1/2/3 read the text as UTF-8, windows-1250 or ISO-8859-2), images
+//! are shown fitted, PDFs get the Quick Look button. Files in archives and on servers are
+//! viewed through a local copy; the title and the image status show the original location.
+//! Escape, F3 and Ctrl+W close the window.
+
+use crate::app::{later, with, App};
+use crate::keys::{self, SlintMods};
+use crate::{ViewerInfo, ViewerWindow};
+use fxfm_backend::api;
+use fxfm_core::viewer::ViewContent;
+use fxfm_ui_model::format::group_thousands;
+use fxfm_ui_model::keys::combo_from_event;
+use fxfm_ui_model::location::{last_component, parse_remote};
+use fxfm_ui_model::viewer::{format_view_status, hex_lines, image_status, ImageInfo};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Keys 1, 2 and 3 in a text: the encodings they read it as.
+const ENCODINGS: [(&str, &str); 3] = [("1", "UTF-8"), ("2", "windows-1250"), ("3", "ISO-8859-2")];
+
+/// Lines wider than this many characters are cut for the horizontal scroll range.
+const MAX_WIDTH_CHARS: usize = 4000;
+
+#[cfg(target_os = "macos")]
+const MONO_FONT: &str = "Menlo";
+#[cfg(not(target_os = "macos"))]
+const MONO_FONT: &str = "monospace";
+
+/// One open viewer window.
+pub struct Viewer {
+    id: u64,
+    ui: ViewerWindow,
+    /// The file read (a copy for files in archives and on servers).
+    local: PathBuf,
+    /// The location shown (the original one).
+    shown: String,
+    /// "archive" or "server" for a copy: which of its file times still mean something.
+    from: Option<&'static str>,
+    /// The lines shown, lowercased per character for Ctrl+F.
+    lines: Vec<String>,
+    folded: Vec<Vec<char>>,
+    info: ViewerInfo,
+    is_text: bool,
+    status_before_find: String,
+    find_seq: i32,
+    body_seq: i32,
+    /// Counts encoding switches (1/2/3): an older answer is dropped.
+    load_seq: u64,
+}
+
+/// The open viewers.
+#[derive(Default)]
+pub struct Viewers {
+    list: Vec<Viewer>,
+    seq: u64,
+}
+
+impl Viewers {
+    fn get(&mut self, id: u64) -> Option<&mut Viewer> {
+        self.list.iter_mut().find(|v| v.id == id)
+    }
+
+    fn remove(&mut self, id: u64) {
+        self.list.retain(|v| v.id != id);
+    }
+}
+
+/// Tabs as spaces to the next multiple of 8 (as a `<pre>` shows them), no carriage returns.
+fn expand_tabs(line: &str) -> String {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if !line.contains('\t') {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut col = 0;
+    for c in line.chars() {
+        if c == '\t' {
+            let n = 8 - col % 8;
+            out.extend(std::iter::repeat_n(' ', n));
+            col += n;
+        } else {
+            out.push(c);
+            col += 1;
+        }
+    }
+    out
+}
+
+fn fold(line: &str) -> Vec<char> {
+    line.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
+/// The next match of `needle` (folded) from `(row, col)`: forward starts at that position,
+/// backward ends before it; the search wraps around. `(row, col)` of the match.
+fn find_in(
+    lines: &[Vec<char>],
+    needle: &[char],
+    from: Option<(usize, usize)>,
+    backward: bool,
+) -> Option<(usize, usize)> {
+    let n = lines.len();
+    if n == 0 || needle.is_empty() {
+        return None;
+    }
+    let hit = |line: &[char], start: usize, end: usize| -> Option<usize> {
+        // Matches beginning in start..end (end exclusive), first or last.
+        if line.len() < needle.len() {
+            return None;
+        }
+        let last = (line.len() - needle.len() + 1).min(end);
+        let range = start..last;
+        let is = |i: &usize| line[*i..*i + needle.len()] == *needle;
+        if backward {
+            range.rev().find(is)
+        } else {
+            range.into_iter().find(is)
+        }
+    };
+    if !backward {
+        let (r0, c0) = from.map_or((0, 0), |(r, c)| (r, c + 1));
+        for k in 0..=n {
+            let r = (r0 + k) % n;
+            let start = if k == 0 { c0 } else { 0 };
+            let end = if k == n { c0 } else { usize::MAX };
+            if let Some(c) = hit(&lines[r], start, end) {
+                return Some((r, c));
+            }
+        }
+    } else {
+        let (r0, c0) = from.unwrap_or((n - 1, usize::MAX));
+        for k in 0..=n {
+            let r = (r0 + n - k % n) % n;
+            let end = if k == 0 { c0 } else { usize::MAX };
+            let start = if k == n { c0 } else { 0 };
+            if let Some(c) = hit(&lines[r], start, end) {
+                return Some((r, c));
+            }
+        }
+    }
+    None
+}
+
+impl Viewer {
+    fn set_status(&mut self, s: String) {
+        self.info.status = s.into();
+        self.ui.set_info(self.info.clone());
+    }
+
+    fn set_lines(&mut self, lines: Vec<String>) {
+        self.info.max_chars = lines
+            .iter()
+            .map(|l| l.chars().count().min(MAX_WIDTH_CHARS))
+            .max()
+            .unwrap_or(0) as i32;
+        self.folded = if self.is_text {
+            lines.iter().map(|l| fold(l)).collect()
+        } else {
+            Vec::new()
+        };
+        let model: Vec<SharedString> = lines.iter().map(SharedString::from).collect();
+        self.lines = lines;
+        self.ui
+            .set_lines(ModelRc::from(Rc::new(VecModel::from(model))));
+        self.info.kind = 0;
+        self.info.hl_row = -1;
+        self.ui.set_vy(0.0);
+        self.ui.set_vx(0.0);
+    }
+
+    fn show(&mut self, content: Result<ViewContent, String>) {
+        self.is_text = false;
+        match content {
+            Ok(ViewContent::Text {
+                encoding,
+                text,
+                truncated,
+                total,
+            }) => {
+                self.is_text = true;
+                self.set_lines(text.split('\n').map(expand_tabs).collect());
+                self.set_status(format_view_status(&encoding, total as i64, truncated));
+            }
+            Ok(ViewContent::Hex {
+                bytes,
+                offset,
+                total,
+            }) => {
+                let shown = if (bytes.len() as u64) < total {
+                    format!(" (first {})", group_thousands(bytes.len() as i64))
+                } else {
+                    String::new()
+                };
+                self.set_lines(hex_lines(&bytes, offset));
+                self.set_status(format!(
+                    "Hex · {} bytes{shown}",
+                    group_thousands(total as i64)
+                ));
+            }
+            Ok(ViewContent::Image {
+                size,
+                created,
+                modified,
+                ..
+            }) => {
+                let mut info = ImageInfo {
+                    path: self.shown.clone(),
+                    size: size.map(|s| s as f64),
+                    // A copy was made just now: no creation date. An archive keeps the
+                    // entry's last change on extracting; a server download does not.
+                    created: if self.from.is_some() { None } else { created },
+                    modified: if self.from == Some("server") {
+                        None
+                    } else {
+                        modified
+                    },
+                    ..Default::default()
+                };
+                match load_image(&self.local) {
+                    Ok(img) => {
+                        let s = img.size();
+                        info.width = Some(s.width);
+                        info.height = Some(s.height);
+                        self.ui.set_picture(img);
+                        self.info.kind = 1;
+                        self.set_status(image_status(&info, None));
+                    }
+                    Err(_) => {
+                        self.info.kind = 3;
+                        self.set_status(format!("{} · Cannot load image", self.shown));
+                    }
+                }
+            }
+            Ok(ViewContent::Pdf) => {
+                self.info.kind = 2;
+                self.set_status(self.shown.clone());
+            }
+            Err(e) => {
+                self.info.kind = 3;
+                self.set_status(format!("Cannot view: {e}"));
+            }
+        }
+    }
+
+    /// Scrolls by `rows` lines (or to the start / end) and `cols` characters.
+    fn scroll(&mut self, rows: f32, cols: f32) {
+        let lh = self.ui.get_line_h();
+        let total = self.lines.len() as f32 * lh;
+        let min_y = (self.ui.get_list_h() - total).min(0.0);
+        let y = (self.ui.get_vy() - rows * lh).clamp(min_y, 0.0);
+        self.ui.set_vy(y);
+        let cw = self.ui.get_char_w();
+        let width = self.info.max_chars as f32 * cw + 20.0;
+        let min_x = (self.ui.window().size().width as f32 / self.ui.window().scale_factor()
+            - width)
+            .min(0.0);
+        let x = (self.ui.get_vx() - cols * cw).clamp(min_x, 0.0);
+        self.ui.set_vx(x);
+    }
+
+    /// Shows line `row` (column `col`) when it is off screen.
+    fn reveal(&mut self, row: usize, col: usize) {
+        let lh = self.ui.get_line_h();
+        let view_h = self.ui.get_list_h();
+        let top = -self.ui.get_vy();
+        let y = row as f32 * lh;
+        if y < top || y + lh > top + view_h {
+            let total = self.lines.len() as f32 * lh;
+            let target = (y - view_h / 3.0).clamp(0.0, (total - view_h).max(0.0));
+            self.ui.set_vy(-target);
+        }
+        let cw = self.ui.get_char_w();
+        let view_w = self.ui.window().size().width as f32 / self.ui.window().scale_factor();
+        let left = -self.ui.get_vx();
+        let x = 10.0 + col as f32 * cw;
+        if x < left || x + cw * 4.0 > left + view_w {
+            self.ui.set_vx(-(x - view_w / 3.0).max(0.0));
+        }
+    }
+
+    fn page_rows(&self) -> f32 {
+        (self.ui.get_list_h() / self.ui.get_line_h())
+            .floor()
+            .max(2.0)
+            - 1.0
+    }
+
+    fn open_find(&mut self) {
+        if self.info.status != "Not found" {
+            self.status_before_find = self.info.status.to_string();
+        }
+        self.info.find_open = true;
+        self.ui.set_info(self.info.clone());
+        self.find_seq += 1;
+        self.ui.set_find_seq(self.find_seq);
+    }
+
+    fn close_find(&mut self) {
+        self.info.find_open = false;
+        self.ui.set_info(self.info.clone());
+        self.body_seq += 1;
+        self.ui.set_body_seq(self.body_seq);
+    }
+
+    fn find_next(&mut self, backward: bool) {
+        let needle = fold(&self.ui.get_find_text());
+        let from = (self.info.hl_row >= 0)
+            .then_some((self.info.hl_row as usize, self.info.hl_col as usize));
+        match find_in(&self.folded, &needle, from, backward) {
+            Some((r, c)) => {
+                self.info.hl_row = r as i32;
+                self.info.hl_col = c as i32;
+                self.info.hl_len = needle.len() as i32;
+                let before = self.status_before_find.clone();
+                self.set_status(before);
+                self.reveal(r, c);
+            }
+            None => self.set_status("Not found".into()),
+        }
+    }
+}
+
+/// The image at `path`; HEIC on macOS goes through `sips` (Slint does not read it).
+fn load_image(path: &Path) -> Result<slint::Image, String> {
+    let heic = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("heic"));
+    if cfg!(target_os = "macos") && heic {
+        let tmp = std::env::temp_dir().join(format!(
+            "fxfm-heic-{}-{}.png",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let ok = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png"])
+            .arg(path)
+            .arg("--out")
+            .arg(&tmp)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        let img = if ok {
+            slint::Image::load_from_path(&tmp).map_err(|_| "cannot load".to_string())
+        } else {
+            Err("cannot convert".to_string())
+        };
+        let _ = std::fs::remove_file(&tmp);
+        return img;
+    }
+    slint::Image::load_from_path(path).map_err(|_| "cannot load".to_string())
+}
+
+impl App {
+    /// F3 on a file that is not audio: copies it out of an archive or off a server when
+    /// needed (asking for an archive's password), then opens a viewer window.
+    pub(crate) fn open_viewer(&mut self, path: String) {
+        let state = self.state.clone();
+        std::thread::spawn(move || {
+            let r = api::view_copy(&state, &path);
+            later(move |app| match r {
+                Ok(local) => app.show_viewer(path, local),
+                Err(e) => {
+                    let again = path.clone();
+                    let asked = app.ask_password(&e, move |app, ok| {
+                        if ok {
+                            app.open_viewer(again);
+                        }
+                    });
+                    if !asked {
+                        app.show_error(format!("Cannot view: {e}"));
+                    }
+                }
+            });
+        });
+    }
+
+    fn show_viewer(&mut self, path: String, local: PathBuf) {
+        let ui = match ViewerWindow::new() {
+            Ok(ui) => ui,
+            Err(e) => return self.show_error(format!("Cannot view: {e}")),
+        };
+        let copy = api::needs_copy(&path);
+        let title = if copy {
+            path.clone()
+        } else {
+            last_component(&path)
+        };
+        let from = copy.then(|| {
+            if parse_remote(&path).is_some() {
+                "server"
+            } else {
+                "archive"
+            }
+        });
+        self.viewers.seq += 1;
+        let id = self.viewers.seq;
+        ui.set_caption(title.into());
+        ui.set_mono_font(MONO_FONT.into());
+        ui.set_chrome_font(self.settings.font_size.clamp(8, 40) as f32 * 0.88);
+        ui.on_key(move |t, c, a, s, m| {
+            let m = SlintMods {
+                control: c,
+                alt: a,
+                shift: s,
+                meta: m,
+            };
+            with(|app| app.viewer_key(id, &t, m)).unwrap_or(false)
+        });
+        ui.on_find_key(move |t, c, a, s, m| {
+            let m = SlintMods {
+                control: c,
+                alt: a,
+                shift: s,
+                meta: m,
+            };
+            with(|app| app.viewer_find_key(id, &t, m)).unwrap_or(false)
+        });
+        let ql = local.clone();
+        ui.on_quick_look(move || {
+            let p = ql.to_string_lossy().into_owned();
+            with(|app| app.quick_look(p));
+        });
+        ui.window().on_close_requested(move || {
+            later(move |app| app.viewers.remove(id));
+            slint::CloseRequestResponse::HideWindow
+        });
+        let v = Viewer {
+            id,
+            ui,
+            local: local.clone(),
+            shown: path,
+            from,
+            lines: Vec::new(),
+            folded: Vec::new(),
+            info: ViewerInfo {
+                kind: 3,
+                status: "Loading…".into(),
+                find_open: false,
+                hl_row: -1,
+                hl_col: 0,
+                hl_len: 0,
+                max_chars: 0,
+            },
+            is_text: false,
+            status_before_find: String::new(),
+            find_seq: 0,
+            body_seq: 0,
+            load_seq: 0,
+        };
+        v.ui.set_info(v.info.clone());
+        if let Err(e) = v.ui.show() {
+            return self.show_error(format!("Cannot view: {e}"));
+        }
+        self.viewers.list.push(v);
+        let p = local.to_string_lossy().into_owned();
+        std::thread::spawn(move || {
+            let c = api::view_content(&p);
+            later(move |app| {
+                if let Some(v) = app.viewers.get(id) {
+                    v.show(c);
+                }
+            });
+        });
+    }
+
+    fn close_viewer(&mut self, id: u64) {
+        if let Some(v) = self.viewers.get(id) {
+            let _ = v.ui.hide();
+        }
+        // Dropped after this key's callback has returned.
+        later(move |app| app.viewers.remove(id));
+    }
+
+    fn viewer_combo(&self, text: &str, m: SlintMods) -> Option<String> {
+        let physical = crate::physical::take_code();
+        keys::key_event(text, m, physical)
+            .and_then(|e| combo_from_event(&e, self.mods, crate::physical::fn_held()))
+    }
+
+    pub(crate) fn viewer_key(&mut self, id: u64, text: &str, m: SlintMods) -> bool {
+        let Some(combo) = self.viewer_combo(text, m) else {
+            return false;
+        };
+        if matches!(combo.as_str(), "Escape" | "F3" | "Ctrl+W") {
+            self.close_viewer(id);
+            return true;
+        }
+        let Some(v) = self.viewers.get(id) else {
+            return false;
+        };
+        if combo == "Ctrl+F" {
+            if v.is_text {
+                v.open_find();
+            }
+            return true;
+        }
+        if v.is_text {
+            if let Some((_, enc)) = ENCODINGS.iter().find(|(k, _)| *k == combo) {
+                let enc = enc.to_string();
+                let p = v.local.to_string_lossy().into_owned();
+                v.set_status("Loading…".into());
+                // Keys 1/2/3 pressed quickly: only the last one's text is shown.
+                v.load_seq += 1;
+                let seq = v.load_seq;
+                std::thread::spawn(move || {
+                    let c = api::view_text_as(&p, &enc);
+                    later(move |app| {
+                        if let Some(v) = app.viewers.get(id).filter(|v| v.load_seq == seq) {
+                            v.show(c);
+                        }
+                    });
+                });
+                return true;
+            }
+        }
+        if v.info.kind != 0 {
+            return false;
+        }
+        let page = v.page_rows();
+        let all = v.lines.len() as f32;
+        match combo.as_str() {
+            "Up" => v.scroll(-1.0, 0.0),
+            "Down" => v.scroll(1.0, 0.0),
+            "PageUp" | "Shift+Space" => v.scroll(-page, 0.0),
+            "PageDown" | "Space" => v.scroll(page, 0.0),
+            "Home" | "Ctrl+Home" => v.scroll(-all, -(MAX_WIDTH_CHARS as f32)),
+            "End" | "Ctrl+End" => v.scroll(all, 0.0),
+            "Left" => v.scroll(0.0, -4.0),
+            "Right" => v.scroll(0.0, 4.0),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn viewer_find_key(&mut self, id: u64, text: &str, m: SlintMods) -> bool {
+        let Some(combo) = self.viewer_combo(text, m) else {
+            return false;
+        };
+        let Some(v) = self.viewers.get(id) else {
+            return false;
+        };
+        match combo.as_str() {
+            "Escape" => v.close_find(),
+            "Enter" => v.find_next(false),
+            "Shift+Enter" => v.find_next(true),
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(s: &[&str]) -> Vec<Vec<char>> {
+        s.iter().map(|l| fold(l)).collect()
+    }
+
+    #[test]
+    fn tabs_expand_to_eight_columns() {
+        assert_eq!(expand_tabs("a\tb"), "a       b");
+        assert_eq!(expand_tabs("\tx\r"), "        x");
+        assert_eq!(expand_tabs("plain"), "plain");
+    }
+
+    #[test]
+    fn find_walks_forward_and_wraps() {
+        let l = lines(&["Foo bar", "nothing", "a FOO b foo"]);
+        let n = fold("foo");
+        assert_eq!(find_in(&l, &n, None, false), Some((0, 0)));
+        assert_eq!(find_in(&l, &n, Some((0, 0)), false), Some((2, 2)));
+        assert_eq!(find_in(&l, &n, Some((2, 2)), false), Some((2, 8)));
+        assert_eq!(find_in(&l, &n, Some((2, 8)), false), Some((0, 0)));
+        assert_eq!(find_in(&l, &fold("zzz"), None, false), None);
+    }
+
+    #[test]
+    fn find_walks_backward_and_wraps() {
+        let l = lines(&["Foo bar", "nothing", "a FOO b foo"]);
+        let n = fold("foo");
+        assert_eq!(find_in(&l, &n, None, true), Some((2, 8)));
+        assert_eq!(find_in(&l, &n, Some((2, 8)), true), Some((2, 2)));
+        assert_eq!(find_in(&l, &n, Some((2, 2)), true), Some((0, 0)));
+        assert_eq!(find_in(&l, &n, Some((0, 0)), true), Some((2, 8)));
+    }
+
+    #[test]
+    fn find_one_match_finds_itself_again() {
+        let l = lines(&["only here"]);
+        assert_eq!(
+            find_in(&l, &fold("here"), Some((0, 5)), false),
+            Some((0, 5))
+        );
+        assert_eq!(find_in(&l, &fold("here"), Some((0, 5)), true), Some((0, 5)));
+    }
+
+    #[test]
+    fn find_ignores_case_of_croatian_letters() {
+        let l = lines(&["ŠUMA i čvor"]);
+        assert_eq!(find_in(&l, &fold("šuma"), None, false), Some((0, 0)));
+        assert_eq!(find_in(&l, &fold("ČVOR"), None, false), Some((0, 7)));
+    }
+}

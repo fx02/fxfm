@@ -1,0 +1,296 @@
+// Find files window (Alt+F7, crates/native/src/find.rs), as the webview's ui/search.js: name
+// and containing-text search over the index or the current folder, with a result list that
+// goes to a file (Enter), views it (F3) or feeds the panel (Feed to listbox).
+
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Theme, DlgBtn, Check } from "common.slint";
+
+export struct FindRow {
+    name: string,
+    folder: string,
+    size: string,
+    date: string,
+    dir: bool,
+    /// On a volume that is not mounted.
+    stale: bool,
+    /// One of several selected rows.
+    marked: bool,
+}
+
+/// `scope`: 0 Everywhere, 1 Current folder. `sort-col`: -1 the search's order, else the
+/// column (0 Name, 1 Folder, 2 Size, 3 Date).
+export struct FindInfo {
+    everywhere-shown: bool,
+    everywhere-enabled: bool,
+    folder-enabled: bool,
+    scope: int,
+    archives-shown: bool,
+    archives: bool,
+    case-sensitive: bool,
+    whole-words: bool,
+    utf16: bool,
+    not-containing: bool,
+    note: string,
+    fda: bool,
+    sel: int,
+    sort-col: int,
+    sort-desc: bool,
+    status: string,
+    status-bad: bool,
+    index-label: string,
+    index-enabled: bool,
+    feed-label: string,
+    /// The Rebuild index question is shown.
+    confirm: bool,
+}
+
+component Head inherits Rectangle {
+    in property <string> label;
+    in property <bool> sorted;
+    in property <bool> desc;
+    callback clicked();
+    Text {
+        x: 6px;
+        width: parent.width - 8px;
+        text: root.label + (root.sorted ? (root.desc ? " ▼" : " ▲") : "");
+        color: Theme.text;
+        font-weight: 700;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component FindWindow inherits Window {
+    preferred-width: 900px;
+    preferred-height: 600px;
+    min-width: 560px;
+    min-height: 360px;
+    title: "Find files";
+    background: Theme.chrome;
+    in property <length> chrome-font: 13px;
+    default-font-size: root.chrome-font;
+    in-out property <string> name;
+    in-out property <string> text;
+    in property <[FindRow]> rows;
+    in property <FindInfo> info;
+    /// Changes when the Name field should take the focus (and select its text).
+    in property <int> focus-seq;
+    out property <length> row-h: round(root.chrome-font * 1.5 / 1px) * 1px;
+    out property <length> list-h: lv.visible-height;
+    in-out property <length> vy <=> lv.content-y;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    /// The Name or Text field changed.
+    callback edited();
+    /// "case", "words", "utf16", "not", "archives" (0/1), "scope" (0/1), "sort" (column).
+    callback set(string, int);
+    /// "index", "privacy", "feed", "close", "rebuild", "no-rebuild".
+    callback act(string);
+    /// A click on row `i`: toggle (Cmd/Ctrl), range (Shift).
+    callback click(int, bool, bool);
+    callback open(int);
+    changed focus-seq => {
+        nf.focus();
+        nf.select-all();
+    }
+    forward-focus: nf;
+
+    // Column widths: Size and Date fixed, Name and Folder share the rest.
+    property <length> size-w: 90px;
+    property <length> date-w: 140px;
+    property <length> rest: max(200px, root.width - 24px - root.size-w - root.date-w - 18px);
+    property <length> name-w: root.rest * 0.45;
+    property <length> folder-w: root.rest - root.name-w;
+
+    FocusScope {
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Name:"; color: Theme.text; vertical-alignment: center; min-width: 40px; }
+                nf := LineEdit { text <=> root.name; edited => { root.edited(); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Text:"; color: Theme.text; vertical-alignment: center; min-width: 40px; }
+                LineEdit {
+                    text <=> root.text;
+                    placeholder-text: "searches the current folder";
+                    edited => { root.edited(); }
+                }
+                Check { text: "Case sensitive"; on: root.info.case-sensitive; toggled => { root.set("case", self.checked ? 1 : 0); } }
+                Check { text: "Whole words"; on: root.info.whole-words; toggled => { root.set("words", self.checked ? 1 : 0); } }
+                Check { text: "UTF-16"; on: root.info.utf16; toggled => { root.set("utf16", self.checked ? 1 : 0); } }
+                Check { text: "NOT containing"; on: root.info.not-containing; toggled => { root.set("not", self.checked ? 1 : 0); } }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "In:"; color: Theme.text; vertical-alignment: center; min-width: 40px; }
+                if root.info.everywhere-shown: Check {
+                    text: "Everywhere";
+                    enabled: root.info.everywhere-enabled;
+                    on: root.info.scope == 0;
+                    toggled => { root.set("scope", 0); }
+                }
+                Check {
+                    text: "Current folder";
+                    enabled: root.info.folder-enabled;
+                    on: root.info.scope == 1;
+                    toggled => { root.set("scope", 1); }
+                }
+                if root.info.archives-shown: Check {
+                    text: "Inside archives";
+                    on: root.info.archives;
+                    toggled => { root.set("archives", self.checked ? 1 : 0); }
+                }
+                Rectangle { }
+            }
+            if root.info.note != "": Text { text: root.info.note; color: Theme.border; wrap: word-wrap; }
+            if root.info.fda: Text {
+                text: "Some folders were skipped: Full Disk Access is needed for a complete index.";
+                color: Theme.border;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.field;
+                VerticalLayout {
+                    padding: 1px;
+                    Rectangle {
+                        height: root.row-h + 2px;
+                        Head {
+                            x: 0;
+                            width: root.name-w;
+                            label: "Name";
+                            sorted: root.info.sort-col == 0;
+                            desc: root.info.sort-desc;
+                            clicked => { root.set("sort", 0); }
+                        }
+                        Head {
+                            x: root.name-w;
+                            width: root.folder-w;
+                            label: "Folder";
+                            sorted: root.info.sort-col == 1;
+                            desc: root.info.sort-desc;
+                            clicked => { root.set("sort", 1); }
+                        }
+                        Head {
+                            x: root.name-w + root.folder-w;
+                            width: root.size-w;
+                            label: "Size";
+                            sorted: root.info.sort-col == 2;
+                            desc: root.info.sort-desc;
+                            clicked => { root.set("sort", 2); }
+                        }
+                        Head {
+                            x: root.name-w + root.folder-w + root.size-w;
+                            width: root.date-w;
+                            label: "Date";
+                            sorted: root.info.sort-col == 3;
+                            desc: root.info.sort-desc;
+                            clicked => { root.set("sort", 3); }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    lv := ListView {
+                        for r[i] in root.rows: Rectangle {
+                            height: root.row-h;
+                            background: i == root.info.sel ? Theme.soft : (r.marked ? Theme.hover : transparent);
+                            property <color> fg: r.stale ? Theme.border : Theme.text;
+                            Text {
+                                x: 6px;
+                                width: root.name-w - 8px;
+                                text: (r.dir ? "[" : "") + r.name + (r.dir ? "]" : "");
+                                color: fg;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                x: root.name-w + 6px;
+                                width: root.folder-w - 8px;
+                                text: r.folder;
+                                color: fg;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                x: root.name-w + root.folder-w;
+                                width: root.size-w - 8px;
+                                text: r.size;
+                                color: fg;
+                                horizontal-alignment: right;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                x: root.name-w + root.folder-w + root.size-w + 6px;
+                                width: root.date-w - 6px;
+                                text: r.date;
+                                color: fg;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            TouchArea {
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                        root.click(i, e.modifiers.control || e.modifiers.meta, e.modifiers.shift);
+                                    }
+                                }
+                                double-clicked => { root.open(i); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.info.confirm: Rectangle {
+                background: Theme.tip;
+                border-width: 1px;
+                border-color: Theme.border;
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 8px;
+                    Text {
+                        text: "Read the whole disk again? The current index stays usable until the new one is ready.";
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                    DlgBtn { label: "Rebuild"; focused: true; clicked => { root.act("rebuild"); } }
+                    DlgBtn { label: "Cancel"; clicked => { root.act("no-rebuild"); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.info.status;
+                    color: root.info.status-bad ? Theme.error : Theme.text;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                DlgBtn { label: root.info.index-label; enabled: root.info.index-enabled; clicked => { root.act("index"); } }
+                DlgBtn { label: "Open Privacy settings"; clicked => { root.act("privacy"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Enter: go to file  F3: view  Esc: close";
+                    color: Theme.border;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                DlgBtn { label: root.info.feed-label; clicked => { root.act("feed"); } }
+                DlgBtn { label: "Close"; clicked => { root.act("close"); } }
+            }
+        }
+    }
+}

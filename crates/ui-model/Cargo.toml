@@ -1,0 +1,19 @@
+[package]
+name = "fxfm-ui-model"
+version = "0.1.39"
+edition = "2021"
+
+# The UI's logic without a toolkit: what `ui/lib.mjs` and the panel/app state do in the webview
+# build, for the native shell (docs/superpowers/specs/2026-12-04-rust-native-ui-design.md,
+# phase 3). Pure functions and plain state, tested headless.
+
+[dependencies]
+fxfm-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+unicode-normalization = "0.1"
+# Multi-rename search and replace with JS regular expression features (backreferences,
+# lookaround).
+fancy-regex = "0.14"
+

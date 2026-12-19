@@ -1,0 +1,37 @@
+[package]
+name = "fxfm-backend"
+version = "0.1.39"
+edition = "2021"
+
+# Everything a UI shell needs besides drawing: application state, operations, search, folder
+# watching, servers, passwords, audio, icons, clipboard. Shells (Tauri today, the native UI
+# later) call it and receive its events through `host::Host`.
+
+[dependencies]
+fxfm-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "7"
+libc = "0.2"
+notify = "8"
+sha2 = "0.10"
+base64 = "0.22"
+# F3 audio output (decoding is in fxfm-core).
+cpal = "0.18.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# gio and gdk-pixbuf through gtk (icon theme, SMB mounts, open with).
+gtk = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSURL", "NSError", "NSOperation"] }
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSWorkspace", "objc2-core-graphics", "block2", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSFilePromiseProvider", "NSPasteboard", "NSBezierPath", "NSColor", "NSFont", "NSStringDrawing", "NSAttributedString", "NSFontManager", "objc2-core-foundation"] }
+
+[dev-dependencies]
+flate2 = "1"
+tar = "0.4"
+tempfile = "3"

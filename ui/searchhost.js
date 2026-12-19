@@ -119,10 +119,13 @@ export async function openSearch() {
       openState = next;
     }
   }
+  // Loads the index if it was freed (after Options → Search "Free the index memory").
+  if (!windowOpen) ctx.invoke("search_acquire").catch((e) => console.error("fxfm: search_acquire", e));
   let created;
   try {
     created = await ctx.invoke("open_find_files", { geometry: savedGeometry() });
   } catch (e) {
+    if (!windowOpen) ctx.invoke("search_release").catch(() => {});
     ctx.status(`Find files: ${e?.message ?? e}`);
     return;
   }
@@ -168,6 +171,7 @@ async function run(action, args) {
       return null;
     case "closed":
       windowOpen = false;
+      ctx.invoke("search_release").catch((e) => console.error("fxfm: search_release", e));
       if (args.memory && typeof args.memory === "object") memory = { ...memory, ...args.memory };
       last = { items: Array.isArray(args.items) ? args.items : [], query: String(args.query ?? "") };
       return null;

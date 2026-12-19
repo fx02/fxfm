@@ -111,6 +111,9 @@ pub fn pack(
     let kind = ArchiveKind::from_name(&name).ok_or_else(|| {
         OpError::Io(format!("{name}: unknown archive type (use .zip, .tar, .tgz, .tar.gz, .tar.bz2, .tar.xz, .gz or .7z)"))
     })?;
+    if kind == ArchiveKind::Iso {
+        return Err(OpError::Io(super::write::ISO_READ_ONLY.into()));
+    }
     let password = opts.password.as_deref().is_some_and(|p| !p.is_empty());
     if opts.add {
         if password {
@@ -197,7 +200,7 @@ fn write_empty(path: &Path, kind: ArchiveKind) -> Result<(), OpError> {
                 .map_err(|e| io::Error::other(e.to_string()))
                 .and_then(|w| w.finish().map(drop))
         }
-        ArchiveKind::Zip | ArchiveKind::Gz => Ok(()),
+        ArchiveKind::Zip | ArchiveKind::Gz | ArchiveKind::Iso => Ok(()),
     };
     done.map_err(|e| fail(path, e))
 }

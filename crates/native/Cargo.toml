@@ -1,0 +1,39 @@
+[package]
+name = "fxfm-native"
+version = "0.1.39"
+edition = "2021"
+description = "fxfm without a webview: the native (Slint) shell, in progress"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "fxfm-native"
+path = "src/main.rs"
+
+[dependencies]
+fxfm-core = { path = "../core" }
+fxfm-backend = { path = "../backend" }
+fxfm-ui-model = { path = "../ui-model" }
+serde_json = "1"
+zeroize = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "image-default-formats", "backend-winit", "renderer-software", "raw-window-handle-06", "unstable-winit-030"] }
+raw-window-handle = "0.6"
+winit = { version = "0.30", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2", "NSColor", "NSColorPanel", "NSColorSpace", "NSPanel", "NSWindow", "NSResponder"] }
+# File and folder pickers (already in the tree through tauri-plugin-dialog).
+rfd = { version = "0.17", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# GTK dialogs (pickers.rs), the GTK 3 the Tauri shell already links.
+gtk-sys = "0.18"
+gdk-sys = "0.18"
+glib-sys = "0.18"
+gobject-sys = "0.18"

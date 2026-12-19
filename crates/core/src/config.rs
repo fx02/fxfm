@@ -297,7 +297,13 @@ pub struct SearchSettings {
     pub network_archives: bool,
     /// 0 = manual only.
     pub network_refresh_hours: u32,
+    /// Seconds the index stays in memory after Find files closes (at most
+    /// [`MAX_UNLOAD_SECS`]); 0 = load it at startup and keep it in memory.
+    pub unload_secs: u32,
 }
+
+/// Highest [`SearchSettings::unload_secs`]; larger values are treated as this.
+pub const MAX_UNLOAD_SECS: u32 = 60;
 
 impl Default for SearchSettings {
     fn default() -> Self {
@@ -309,6 +315,7 @@ impl Default for SearchSettings {
             gz_limit_mb: 500,
             network_archives: false,
             network_refresh_hours: 24,
+            unload_secs: 5,
         }
     }
 }
@@ -381,6 +388,9 @@ pub struct SessionState {
     /// Each panel's sort (TC's Show menu); None: by name, A→Z.
     pub sort_left: Option<PanelSort>,
     pub sort_right: Option<PanelSort>,
+    /// Secondary windows' layouts by name (size, place, options), kept by the native shell.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layouts: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// A panel's TC sort: `by` is name, ext, size, date or none (checked by the UI, so a mode
@@ -431,6 +441,7 @@ mod tests {
         assert_eq!(s.gz_limit_mb, 500);
         assert!(!s.network_archives);
         assert_eq!(s.network_refresh_hours, 24);
+        assert_eq!(s.unload_secs, 5);
     }
 
     #[test]
@@ -586,6 +597,7 @@ mod tests {
             split: Some(0.25),
             sort_left: None,
             sort_right: None,
+            layouts: [("sync".to_string(), serde_json::json!({ "width": 900 }))].into(),
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"cursorName\""));

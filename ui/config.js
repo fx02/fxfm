@@ -596,6 +596,14 @@ export function configureOptions() {
   hours.value = String(s0.networkRefreshHours ?? 24);
   const hoursLabel = el("label", "opt");
   hoursLabel.append("Refresh network volumes every ", hours, " hours (0 = only by hand)");
+  const unload = el("input");
+  unload.type = "number";
+  unload.min = "0";
+  unload.max = "60";
+  unload.value = String(s0.unloadSecs ?? 5);
+  const unloadLabel = el("label", "opt");
+  unloadLabel.append("Free the index memory ", unload, " seconds after Find files closes (0 = keep it loaded)");
+  const unloadNote = el("p", "note", "The index is read from disk again when Find files opens; changes made meanwhile are caught up.");
   const deniedBox = el("div", "sdenied");
   const rebuild = button("Rebuild index", async () => {
     try {
@@ -748,6 +756,7 @@ export function configureOptions() {
   };
   number(gz, "gzLimitMb");
   number(hours, "networkRefreshHours");
+  number(unload, "unloadSecs");
   paintStatus();
   reloadStatus();
   search.append(
@@ -765,6 +774,8 @@ export function configureOptions() {
     gzLabel,
     netArchLabel,
     hoursLabel,
+    unloadLabel,
+    unloadNote,
     deniedBox,
     sline(rebuild),
   );
@@ -788,6 +799,7 @@ export function configureOptions() {
     // Enter in a number field may not fire its change event: take both values now.
     patch({ gzLimitMb: gz.value });
     patch({ networkRefreshHours: hours.value });
+    patch({ unloadSecs: unload.value });
     const size = Number.parseInt(font.value, 10);
     work.fontSize = Number.isFinite(size) ? Math.min(24, Math.max(12, size)) : ctx.settings().fontSize;
     work.showCommandLine = cmdBox.checked;

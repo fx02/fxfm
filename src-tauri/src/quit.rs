@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use crate::state::AppState;
+use crate::Shared;
 
 /// When the window was last asked to confirm.
 static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -26,7 +26,7 @@ fn should_ask(running: usize, now: Instant) -> bool {
 }
 
 pub fn request<R: Runtime>(app: &AppHandle<R>) {
-    let running = app.state::<AppState>().jobs.count();
+    let running = app.state::<Shared>().jobs.count();
     if should_ask(running, Instant::now())
         && app
             .emit_to(

@@ -1,5 +1,6 @@
 //! Archives as folders: location parsing, index and listing.
 
+pub(crate) mod iso;
 pub mod pack;
 pub mod read;
 #[cfg(test)]
@@ -28,6 +29,8 @@ pub enum ArchiveKind {
     TarXz,
     Gz,
     SevenZ,
+    /// ISO 9660 disc image, read-only.
+    Iso,
 }
 
 impl ArchiveKind {
@@ -48,6 +51,8 @@ impl ArchiveKind {
             Some(ArchiveKind::Zip)
         } else if n.ends_with(".7z") {
             Some(ArchiveKind::SevenZ)
+        } else if n.ends_with(".iso") {
+            Some(ArchiveKind::Iso)
         } else {
             None
         }
@@ -170,8 +175,115 @@ fn is_regular_file(p: &Path) -> bool {
     }
 }
 
+/// Files opened as archives by their content (Ctrl+PgDn on an unknown extension), for this
+/// run of the program.
+static BY_CONTENT: Mutex<Option<HashMap<PathBuf, ArchiveKind>>> = Mutex::new(None);
+
+fn opened_by_content(path: &Path) -> Option<ArchiveKind> {
+    let map = BY_CONTENT.lock().unwrap_or_else(|e| e.into_inner());
+    map.as_ref()?.get(path).copied()
+}
+
+/// Recognizes the archive in `path` by its content and, when it is one, lets its location be
+/// entered like an archive with a known extension. `Ok(None)`: not a supported archive.
+pub fn open_by_content(path: &Path) -> Result<Option<ArchiveKind>, ArchiveError> {
+    let kind = sniff(path)?;
+    if let Some(k) = kind {
+        let mut map = BY_CONTENT.lock().unwrap_or_else(|e| e.into_inner());
+        map.get_or_insert_with(HashMap::new)
+            .insert(path.to_path_buf(), k);
+    }
+    Ok(kind)
+}
+
+/// The archive kind by the first bytes of the file (and its end, for zip files with a prefix
+/// such as self-extracting ones).
+pub fn sniff(path: &Path) -> Result<Option<ArchiveKind>, ArchiveError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| read::io_err(&e, path))?;
+    let len = f.metadata().map_err(|e| read::io_err(&e, path))?.len();
+    let mut head = vec![0u8; 512];
+    let n = read_up_to(&mut f, &mut head).map_err(|e| read::io_err(&e, path))?;
+    head.truncate(n);
+    let starts = |m: &[u8]| head.starts_with(m);
+    let is_tar = |h: &[u8]| h.len() >= 262 && &h[257..262] == b"ustar";
+    // The start of what a compressed stream holds.
+    let inner = |r: &mut dyn Read| -> Vec<u8> {
+        let mut b = vec![0u8; 512];
+        let n = read_up_to(r, &mut b).unwrap_or(0);
+        b.truncate(n);
+        b
+    };
+    if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") || starts(b"PK\x07\x08") {
+        return Ok(Some(ArchiveKind::Zip));
+    }
+    if starts(b"7z\xBC\xAF\x27\x1C") {
+        return Ok(Some(ArchiveKind::SevenZ));
+    }
+    if starts(b"Rar!\x1A\x07") {
+        return Err(ArchiveError::Unsupported(
+            "RAR archives are not supported".into(),
+        ));
+    }
+    if is_tar(&head) {
+        return Ok(Some(ArchiveKind::Tar));
+    }
+    let reopen = || std::fs::File::open(path).map(std::io::BufReader::new);
+    if starts(&[0x1F, 0x8B]) {
+        let f = reopen().map_err(|e| read::io_err(&e, path))?;
+        let b = inner(&mut flate2::read::GzDecoder::new(f));
+        return Ok(Some(if is_tar(&b) {
+            ArchiveKind::TarGz
+        } else {
+            ArchiveKind::Gz
+        }));
+    }
+    if starts(b"BZh") {
+        let f = reopen().map_err(|e| read::io_err(&e, path))?;
+        let b = inner(&mut bzip2::read::BzDecoder::new(f));
+        return Ok(is_tar(&b).then_some(ArchiveKind::TarBz2));
+    }
+    if starts(&[0xFD, b'7', b'z', b'X', b'Z', 0]) {
+        let f = reopen().map_err(|e| read::io_err(&e, path))?;
+        let b = inner(&mut *tar_decoder(ArchiveKind::TarXz, f));
+        return Ok(is_tar(&b).then_some(ArchiveKind::TarXz));
+    }
+    if len >= 16 * 2048 + 6 {
+        let mut vd = [0u8; 6];
+        f.seek(SeekFrom::Start(16 * 2048))
+            .and_then(|_| f.read_exact(&mut vd))
+            .map_err(|e| read::io_err(&e, path))?;
+        if &vd[1..6] == b"CD001" {
+            return Ok(Some(ArchiveKind::Iso));
+        }
+    }
+    // A zip with something in front (self-extracting .exe): its end record is near the end.
+    let tail_len = len.min(66 * 1024);
+    let mut tail = vec![0u8; tail_len as usize];
+    f.seek(SeekFrom::Start(len - tail_len))
+        .and_then(|_| f.read_exact(&mut tail))
+        .map_err(|e| read::io_err(&e, path))?;
+    if tail.windows(4).any(|w| w == b"PK\x05\x06") {
+        return Ok(Some(ArchiveKind::Zip));
+    }
+    Ok(None)
+}
+
+fn read_up_to(r: &mut dyn std::io::Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
 /// Splits `loc` into archive file and inner path. The first component that is an existing
-/// regular file with a supported archive name is the archive.
+/// regular file with a supported archive name (or one opened by content) is the archive.
 pub fn split_location(loc: &str) -> Option<ArchiveLoc> {
     use std::path::Component;
     let comps: Vec<Component> = Path::new(loc).components().collect();
@@ -179,7 +291,9 @@ pub fn split_location(loc: &str) -> Option<ArchiveLoc> {
     for (i, c) in comps.iter().enumerate() {
         cur.push(c.as_os_str());
         let Component::Normal(name) = c else { continue };
-        let Some(kind) = ArchiveKind::from_name(&name.to_string_lossy()) else {
+        let Some(kind) =
+            ArchiveKind::from_name(&name.to_string_lossy()).or_else(|| opened_by_content(&cur))
+        else {
             continue;
         };
         if is_regular_file(&cur) {
@@ -476,6 +590,68 @@ pub fn list_inner(index: &ArchiveIndex, inner: &str) -> Result<Vec<Entry>, ListE
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sniff_recognizes_content_under_any_name() {
+        use super::testutil::build;
+        let t = tempfile::tempdir().unwrap();
+        let items: &[super::testutil::Item] = &[("d", None), ("d/a.txt", Some(b"alpha"))];
+        for kind in [
+            ArchiveKind::Zip,
+            ArchiveKind::Tar,
+            ArchiveKind::TarGz,
+            ArchiveKind::TarBz2,
+            ArchiveKind::TarXz,
+            ArchiveKind::SevenZ,
+            ArchiveKind::Iso,
+        ] {
+            let p = t.path().join(format!("{kind:?}.xyz"));
+            build(kind, &p, items);
+            assert_eq!(sniff(&p).unwrap(), Some(kind), "{kind:?}");
+        }
+        let gz = t.path().join("plain.dat");
+        super::testutil::make_gz(&gz, Some("a.txt"), b"x");
+        assert_eq!(sniff(&gz).unwrap(), Some(ArchiveKind::Gz));
+        let txt = t.path().join("notes.xyz");
+        std::fs::write(&txt, b"just text").unwrap();
+        assert_eq!(sniff(&txt).unwrap(), None);
+        let empty = t.path().join("empty.xyz");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(sniff(&empty).unwrap(), None);
+        let rar = t.path().join("r.xyz");
+        std::fs::write(&rar, b"Rar!\x1a\x07\x01\x00rest").unwrap();
+        assert!(matches!(sniff(&rar), Err(ArchiveError::Unsupported(_))));
+    }
+
+    #[test]
+    fn zip_with_prefix_opens_by_content() {
+        let t = tempfile::tempdir().unwrap();
+        let z = t.path().join("a.zip");
+        super::testutil::make_zip(&z, &[("a.txt", Some(b"alpha"))]);
+        let mut sfx = vec![0x4D, 0x5A];
+        sfx.extend(std::iter::repeat_n(0u8, 5000));
+        sfx.extend(std::fs::read(&z).unwrap());
+        let p = t.path().join("setup.exe");
+        std::fs::write(&p, sfx).unwrap();
+        assert_eq!(sniff(&p).unwrap(), Some(ArchiveKind::Zip));
+        let idx = read::read_index(&p, ArchiveKind::Zip).unwrap();
+        assert_eq!(idx.entries.len(), 1);
+    }
+
+    #[test]
+    fn opened_by_content_is_a_location() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("pero.xzy");
+        super::testutil::make_zip(&p, &[("d/a.txt", Some(b"alpha"))]);
+        let loc = format!("{}/d", p.display());
+        assert_eq!(split_location(&loc), None);
+        assert_eq!(open_by_content(&p).unwrap(), Some(ArchiveKind::Zip));
+        let l = split_location(&loc).unwrap();
+        assert_eq!(
+            (l.archive, l.kind, l.inner.as_str()),
+            (p, ArchiveKind::Zip, "d")
+        );
+    }
+
     use super::testutil::*;
     use super::*;
 

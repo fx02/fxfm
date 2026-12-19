@@ -2,6 +2,25 @@
 
 Building and testing fxfm.
 
+## Code layout
+
+- `crates/core` (`fxfm-core`): file system, archives, servers, search index, viewer, settings;
+  no UI, no threads of its own beyond what an operation needs.
+- `crates/backend` (`fxfm-backend`): what a UI shell needs besides drawing: the application
+  state, operations with their questions and progress, search service, folder and volume
+  watching, servers and passwords, audio output, icons, clipboard. `api.rs` holds the commands
+  the UI calls as plain functions on `AppState`; events reach the UI through the shell's
+  `host::Host`.
+- `crates/ui-model` (`fxfm-ui-model`): the UI logic without a toolkit (sorting, keys,
+  locations, dialogs' rules, one panel's state in `panel.rs`), tested headless.
+- `crates/native` (`fxfm-native`): the native Slint shell that will replace the webview (in
+  progress, not released; see `docs/superpowers/specs/2026-12-04-rust-native-ui-design.md`).
+  Run it with `cargo run -p fxfm-native --release`; it uses the same data folder as fxfm, so
+  do not run both at once (the last one to quit writes the session).
+- `src-tauri` (`fxfm`): the Tauri shell: windows, menu, drag and drop out of the webview, and
+  `commands.rs`, thin `#[tauri::command]` wrappers that run backend calls off the UI thread.
+- `ui/`: the webview UI (vanilla JS).
+
 ## Build
 
 You need Rust (the toolchain from `rust-toolchain.toml`, with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets) and `tauri-cli` 2 (`cargo install tauri-cli --version "^2"`).
@@ -19,6 +38,8 @@ Output (universal, runs on Apple Silicon and Intel Macs):
 If the `.dmg` step crashes with "Finder is busy" (locked screen, SSH), run the build with `CI=true`: this skips Finder's DMG layout customization.
 
 A plain `cargo tauri build` signs the app ad hoc (`signingIdentity` is `-` in `tauri.conf.json`). `scripts/build-macos.sh` builds with the maintainer's stable local identity "fxfm local signing" instead (kept in `~/.fxfm-signing/`, not in the repo): it unlocks that keychain, sets `APPLE_SIGNING_IDENTITY`, runs the universal build and verifies the signature and architectures. With a stable identity macOS remembers the granted folder access between builds; with an ad hoc signature it asks again after each rebuild.
+
+`scripts/build-macos-native.sh` packages the native (Slint) build the same way: it builds `fxfm-native` for both architectures, joins them with `lipo` into `target/native-macos/fxfm.app` (same name, identifier `hr.pvt.fxfm` and signing identity as the Tauri app, so it replaces it and keeps the folder grants), signs it with the hardened runtime and writes `fxfm-native_<version>_universal.dmg` next to it.
 
 Check: `lipo -archs target/universal-apple-darwin/release/bundle/macos/fxfm.app/Contents/MacOS/fxfm` prints `x86_64 arm64`.
 

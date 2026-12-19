@@ -2622,7 +2622,7 @@ export function driveTarget(vol, { volumes, here, other, last }) {
   return last?.get(vol.path) ?? vol.path;
 }
 
-const SEARCH_DEFAULTS = { index: null, volumes: [], exclude: [], archives: false, gzLimitMb: 500, networkArchives: false, networkRefreshHours: 24 };
+const SEARCH_DEFAULTS = { index: null, volumes: [], exclude: [], archives: false, gzLimitMb: 500, networkArchives: false, networkRefreshHours: 24, unloadSecs: 5 };
 
 /** A whole number from an input's text (at least `min`), else null. */
 function wholeNumber(text, min) {
@@ -2635,7 +2635,8 @@ function wholeNumber(text, min) {
 /**
  * The `search` part of the settings after one Options → Search change (the input is not modified).
  * change: {index}, {volume: {path, enabled}}, {addExclude}, {removeExclude}, {archives}, {networkArchives},
- * {gzLimitMb: text (integer >= 1)}, {networkRefreshHours: text (integer >= 0, 0 = by hand)}.
+ * {gzLimitMb: text (integer >= 1)}, {networkRefreshHours: text (integer >= 0, 0 = by hand)},
+ * {unloadSecs: text (integer 0-60, 0 = keep the index in memory)}.
  * Invalid number text keeps the previous value.
  */
 export function searchSettingsPatch(settings, change) {
@@ -2654,6 +2655,10 @@ export function searchSettingsPatch(settings, change) {
   if ("networkArchives" in change) s.networkArchives = Boolean(change.networkArchives);
   if ("gzLimitMb" in change) s.gzLimitMb = wholeNumber(change.gzLimitMb, 1) ?? s.gzLimitMb;
   if ("networkRefreshHours" in change) s.networkRefreshHours = wholeNumber(change.networkRefreshHours, 0) ?? s.networkRefreshHours;
+  if ("unloadSecs" in change) {
+    const n = wholeNumber(change.unloadSecs, 0);
+    if (n != null && n <= 60) s.unloadSecs = n;
+  }
   return s;
 }
 

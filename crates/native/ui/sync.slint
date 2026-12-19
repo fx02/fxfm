@@ -1,0 +1,273 @@
+// Synchronize dirs window (crates/native/src/syncdirs.rs), as the webview's ui/syncwin.js:
+// compares the two panels' folders, shows a direction per row the user can change, and runs
+// the copies and Trash moves in the main window after a confirmation.
+
+import { ListView } from "std-widgets.slint";
+import { Theme, DlgBtn, Check, Combo } from "common.slint";
+
+/// `act`: 0 →, 1 ←, 2 →✕, 3 ✕←, 4 none. `equal`: the row is equal. `bad`: shown in the
+/// error color (type mismatch, name clash, a difference that is not copied).
+export struct SyncRow {
+    lname: string,
+    lsize: string,
+    ldate: string,
+    sym: string,
+    act: int,
+    rdate: string,
+    rsize: string,
+    rname: string,
+    equal: bool,
+    bad: bool,
+    picked: bool,
+    tip: string,
+}
+
+export struct SyncInfo {
+    left: string,
+    right: string,
+    mode: int,
+    subdirs: bool,
+    by-content: bool,
+    ignore-dates: bool,
+    show-right: bool,
+    show-left: bool,
+    show-diff: bool,
+    show-equal: bool,
+    sel: int,
+    sort-col: int,
+    sort-desc: bool,
+    empty: string,
+    status: string,
+    status-bad: bool,
+    busy: bool,
+    can-sync: bool,
+    /// The Synchronize question: its lines (empty: not shown) and whether it deletes.
+    confirm: [string],
+    danger: bool,
+}
+
+component Head inherits Rectangle {
+    in property <string> label;
+    in property <bool> sorted;
+    in property <bool> desc;
+    in property <TextHorizontalAlignment> align: left;
+    callback clicked();
+    Text {
+        x: 2px;
+        width: parent.width - 4px;
+        text: root.label + (root.sorted ? (root.desc ? " ▼" : " ▲") : "");
+        color: Theme.text;
+        font-weight: 700;
+        overflow: elide;
+        horizontal-alignment: root.align;
+        vertical-alignment: center;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+export component SyncWindow inherits Window {
+    preferred-width: 1000px;
+    preferred-height: 640px;
+    min-width: 700px;
+    min-height: 400px;
+    title: "Synchronize dirs";
+    background: Theme.chrome;
+    in property <length> chrome-font: 13px;
+    default-font-size: root.chrome-font;
+    in property <[SyncRow]> rows;
+    in property <SyncInfo> info;
+    in property <[string]> modes;
+    out property <length> row-h: round(root.chrome-font * 1.5 / 1px) * 1px;
+    out property <length> list-h: lv.visible-height;
+    in-out property <length> vy <=> lv.content-y;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    /// "mode" (index), "subdirs", "content", "dates", "right", "left", "diff", "equal" (0/1),
+    /// "sort" (column).
+    callback set(string, int);
+    /// "compare", "sync", "reset", "skip", "close", "yes", "no".
+    callback act(string);
+    /// A click on row `k`: toggle (Cmd/Ctrl), range (Shift).
+    callback click(int, bool, bool);
+    /// A click on row `k`'s symbol: its next direction.
+    callback cycle(int);
+    forward-focus: fs;
+
+    // Columns: names share the rest; sizes 6.5em, dates 9em, the symbol 2.6em, 8px gaps.
+    property <length> em: root.chrome-font;
+    property <length> size-w: 6.5 * root.em;
+    property <length> date-w: 9 * root.em;
+    property <length> sym-w: 2.6 * root.em;
+    property <length> gap: 8px;
+    property <length> name-w: max(6 * root.em, (root.width - 24px - 14px - 2 * root.size-w - 2 * root.date-w - root.sym-w - 6 * root.gap - 16px) / 2);
+    property <length> x1: 6px + root.name-w + root.gap;
+    property <length> x2: root.x1 + root.size-w + root.gap;
+    property <length> x3: root.x2 + root.date-w + root.gap;
+    property <length> x4: root.x3 + root.sym-w + root.gap;
+    property <length> x5: root.x4 + root.date-w + root.gap;
+    property <length> x6: root.x5 + root.size-w + root.gap;
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Mode:"; color: Theme.text; vertical-alignment: center; }
+                Combo {
+                    width: 330px;
+                    model: root.modes;
+                    index: root.info.mode;
+                    selected => { root.set("mode", self.current-index); fs.focus(); }
+                }
+                Check { text: "Subfolders"; on: root.info.subdirs; toggled => { root.set("subdirs", self.checked ? 1 : 0); fs.focus(); } }
+                Check { text: "By content (local files)"; on: root.info.by-content; toggled => { root.set("content", self.checked ? 1 : 0); fs.focus(); } }
+                Check { text: "Ignore dates"; on: root.info.ignore-dates; toggled => { root.set("dates", self.checked ? 1 : 0); fs.focus(); } }
+                Rectangle { }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Show:"; color: Theme.text; vertical-alignment: center; }
+                Check { text: "→"; on: root.info.show-right; toggled => { root.set("right", self.checked ? 1 : 0); fs.focus(); } }
+                Check { text: "←"; on: root.info.show-left; toggled => { root.set("left", self.checked ? 1 : 0); fs.focus(); } }
+                Check { text: "≠"; on: root.info.show-diff; toggled => { root.set("diff", self.checked ? 1 : 0); fs.focus(); } }
+                Check { text: "="; on: root.info.show-equal; toggled => { root.set("equal", self.checked ? 1 : 0); fs.focus(); } }
+                Rectangle { }
+            }
+            HorizontalLayout {
+                spacing: root.sym-w + 2 * root.gap;
+                Rectangle {
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    height: root.row-h + 4px;
+                    Text {
+                        x: 6px;
+                        width: parent.width - 12px;
+                        text: root.info.left;
+                        color: Theme.text;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    background: Theme.field;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    height: root.row-h + 4px;
+                    Text {
+                        x: 6px;
+                        width: parent.width - 12px;
+                        text: root.info.right;
+                        color: Theme.text;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px;
+                border-color: fs.has-focus ? Theme.active : Theme.border;
+                background: Theme.field;
+                VerticalLayout {
+                    padding: 1px;
+                    Rectangle {
+                        height: root.row-h + 2px;
+                        background: Theme.chrome;
+                        Head { x: 6px; width: root.name-w; label: "Left"; sorted: root.info.sort-col == 0; desc: root.info.sort-desc; clicked => { root.set("sort", 0); } }
+                        Head { x: root.x1; width: root.size-w; label: "Size"; align: right; sorted: root.info.sort-col == 1; desc: root.info.sort-desc; clicked => { root.set("sort", 1); } }
+                        Head { x: root.x2; width: root.date-w; label: "Date"; sorted: root.info.sort-col == 2; desc: root.info.sort-desc; clicked => { root.set("sort", 2); } }
+                        Head { x: root.x3; width: root.sym-w; label: "Dir."; align: center; sorted: root.info.sort-col == 3; desc: root.info.sort-desc; clicked => { root.set("sort", 3); } }
+                        Head { x: root.x4; width: root.date-w; label: "Date"; sorted: root.info.sort-col == 4; desc: root.info.sort-desc; clicked => { root.set("sort", 4); } }
+                        Head { x: root.x5; width: root.size-w; label: "Size"; align: right; sorted: root.info.sort-col == 5; desc: root.info.sort-desc; clicked => { root.set("sort", 5); } }
+                        Head { x: root.x6; width: root.name-w; label: "Right"; sorted: root.info.sort-col == 6; desc: root.info.sort-desc; clicked => { root.set("sort", 6); } }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    Rectangle {
+                        lv := ListView {
+                            for r[k] in root.rows: Rectangle {
+                                height: root.row-h;
+                                property <bool> sel: k == root.info.sel;
+                                background: sel ? Theme.active : (r.picked ? Theme.soft : transparent);
+                                property <color> fg: sel ? #ffffff : (r.equal ? Theme.border : Theme.text);
+                                property <color> sym-fg: sel ? #ffffff
+                                    : r.bad ? Theme.error
+                                    : r.act == 0 ? #1a8f2e
+                                    : r.act == 1 ? #2f6fd0
+                                    : (r.act == 2 || r.act == 3) ? Theme.error
+                                    : fg;
+                                ta := TouchArea {
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                            fs.focus();
+                                            if (self.mouse-x >= root.x3 && self.mouse-x < root.x3 + root.sym-w) {
+                                                root.cycle(k);
+                                            } else {
+                                                root.click(k, e.modifiers.control || e.modifiers.meta, e.modifiers.shift);
+                                            }
+                                        }
+                                    }
+                                }
+                                Text { x: 6px; width: root.name-w; text: r.lname; color: fg; overflow: elide; vertical-alignment: center; }
+                                Text { x: root.x1; width: root.size-w; text: r.lsize; color: fg; horizontal-alignment: right; overflow: elide; vertical-alignment: center; }
+                                Text { x: root.x2; width: root.date-w; text: r.ldate; color: fg; overflow: elide; vertical-alignment: center; }
+                                Text { x: root.x3; width: root.sym-w; text: r.sym; color: sym-fg; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { x: root.x4; width: root.date-w; text: r.rdate; color: fg; overflow: elide; vertical-alignment: center; }
+                                Text { x: root.x5; width: root.size-w; text: r.rsize; color: fg; horizontal-alignment: right; overflow: elide; vertical-alignment: center; }
+                                Text { x: root.x6; width: root.name-w; text: r.rname; color: fg; overflow: elide; vertical-alignment: center; }
+                            }
+                        }
+                        if root.info.empty != "": Text {
+                            x: 10px;
+                            y: 8px;
+                            text: root.info.empty;
+                            color: Theme.border;
+                        }
+                    }
+                }
+            }
+            Text {
+                text: "→ / ← copy that way, Shift+→ / Shift+← move the item on that side to the Trash, Space skips; they act on the picked rows (Shift+↑/↓, Shift-click, ⌘-click) or the cursor row. Click a symbol to change only its row. Synchronize asks before doing anything.";
+                color: Theme.border;
+                wrap: word-wrap;
+            }
+            if root.info.confirm.length > 0: Rectangle {
+                background: Theme.tip;
+                border-width: 1px;
+                border-color: root.info.danger ? Theme.error : Theme.border;
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        for l in root.info.confirm: Text { text: l; color: Theme.text; wrap: word-wrap; }
+                    }
+                    DlgBtn { label: "Synchronize"; focused: true; clicked => { root.act("yes"); } }
+                    DlgBtn { label: "Cancel"; clicked => { root.act("no"); } }
+                }
+            }
+            Text {
+                text: root.info.status;
+                color: root.info.status-bad ? Theme.error : Theme.text;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                DlgBtn { label: root.info.busy ? "Stop" : "Compare"; clicked => { root.act("compare"); } }
+                DlgBtn { label: "Synchronize"; enabled: root.info.can-sync; clicked => { root.act("sync"); } }
+                DlgBtn { label: "Reset to mode"; clicked => { root.act("reset"); } }
+                DlgBtn { label: "Skip all"; clicked => { root.act("skip"); } }
+                Rectangle { }
+                DlgBtn { label: "Close"; clicked => { root.act("close"); } }
+            }
+        }
+    }
+}

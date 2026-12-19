@@ -6,6 +6,13 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - Thumbnails.
 - Screen-reader labels (VoiceOver).
 
+From the native UI critique (docs/superpowers/critique/2026-12-18-native-ui/UI_CRITIQUE_REPORT.md), not started:
+- Run a command by name: `cm_` commands on the command line and a command browser (TC `cm_CommandBrowser`).
+- Compare in the "File exists" question (TC: More options → Compare).
+- Native build: Tab reaches the buttons and radio buttons of the large forms (Options, Ctrl+F, Multi-rename, Synchronize dirs), with a focus ring.
+- Native build: tooltips for cut-off names in the panels and in Find files.
+- Native build: archives on a server open as a tracked local copy, as in the webview.
+
 ## Right-click menu
 - Open with, Quick Look and Show in Finder work on local files only (an archive or server item would first need a temporary copy).
 
@@ -25,6 +32,12 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - Cancel while mounting only stops waiting: NetFS cannot be interrupted from fxfm, so the mount may still finish in the background (the drive then shows up as mounted; the typed password is not kept or saved, and no panel moves).
 - The password is handed to NetFS as a CFString, which cannot be wiped; the JavaScript strings it passed through live until garbage collection.
 
+## Disc images and archives
+- ISO images are read-only and only ISO 9660 (Rock Ridge, Joliet) is read: UDF (newer Windows install images keep their files only there) is not.
+- Other disk images if needed: .dmg (macOS only, through hdiutil), .vhd/.vmdk/.img (partitions plus NTFS/FAT/ext inside).
+- RAR cannot be read (Enter opens it with the default application; Ctrl+PgDn says it is not supported).
+- Ctrl+PgDn by content works on local files only, not on servers or on files inside an archive.
+
 ## Audio (F3)
 - WAV codecs other than PCM/float/A-law/mu-law/MS and IMA ADPCM/GSM 6.10/MP3 (e.g. G.726) are reported as unsupported; not planned.
 
@@ -40,6 +53,7 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - Drag out starts a GTK drag from the page's mouse press; on Wayland a drag without a fresh event may not start.
 
 ## Done
+- **Search index out of memory when unused** (2026-12-04): the index is loaded when Find files opens and freed N seconds after it closes (Options → Search, default 5 s, 0 = always loaded; macOS). Idle fxfm (2.8M entries) drops from ~370 MB to ~180 MB in total; its own process from ~235 MB to ~45 MB.
 - **Automatic refresh** (2026-12-04): each panel's local folder is watched (FSEvents / inotify); changes made by other programs appear without Ctrl+R.
 - **Sorting as in TC** (2026-12-03): Show menu and Ctrl+F3…F7 sort each panel by name, extension, date/time, size or not at all, Reverse order turns it round; sort tabs above the list; kept per panel in the session.
 - **F3 image details** (2026-12-03): the viewer's status line shows the path, pixel size, file size and creation date.

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "src-tauri"]
+members = ["crates/core", "crates/backend", "crates/ui-model", "crates/native", "src-tauri"]
+# Throwaway toolkit prototypes (phase 1 of docs/superpowers/specs/2026-12-04-rust-native-ui-design.md).
+exclude = ["spikes"]
 
 # Smallest build: symbols stripped, whole-program optimisation, one codegen unit.
 [profile.release]

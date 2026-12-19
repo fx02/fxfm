@@ -1,35 +1,51 @@
 // Prevents an additional console window on Windows in release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod audio;
-mod branchview;
-mod clipboard;
-mod commands;
-mod dirsync;
-mod dirwatch;
-mod dragdrop;
-mod editwatch;
-mod fnkey;
-mod fonts;
-#[cfg(target_os = "macos")]
-mod fsevents;
-mod icons;
-mod jobs;
-mod keychain;
-mod launch;
-mod menu;
-mod openwith;
-mod quit;
-mod remote;
-mod search;
-mod smb;
-mod state;
-mod stats;
-mod translocation;
-mod volwatch;
+//! The Tauri shell: windows, menu, drag and drop, and the commands the webview UI invokes.
+//! Everything else is in `fxfm_backend`.
 
+mod commands;
+mod dragdrop;
+mod fnkey;
+mod menu;
+mod quit;
+
+use fxfm_backend::host::Host;
+use fxfm_backend::state::{self, AppState};
+use fxfm_backend::{api, dirwatch, stats, volwatch};
+use fxfm_core::config::Modifiers;
+use fxfm_core::keymap::Keymap;
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+
+/// The app state as Tauri manages it (shared with the backend's threads).
+pub type Shared = Arc<AppState>;
+
+/// The backend's view of this shell.
+struct TauriHost(AppHandle);
+
+impl Host for TauriHost {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        if let Err(e) = self.0.emit(event, payload) {
+            eprintln!("fxfm: emit {event}: {e}");
+        }
+    }
+
+    fn emit_to(&self, window: &str, event: &str, payload: serde_json::Value) {
+        if let Err(e) = self.0.emit_to(window, event, payload) {
+            eprintln!("fxfm: emit {event}: {e}");
+        }
+    }
+
+    fn run_on_main(&self, f: Box<dyn FnOnce() + Send>) -> bool {
+        self.0.run_on_main_thread(f).is_ok()
+    }
+
+    fn keys_changed(&self, keymap: &Keymap, modifiers: &Modifiers) {
+        menu::refresh(&self.0, keymap, modifiers);
+    }
+}
 
 fn main() {
     let _ = stats::STARTED.set(std::time::Instant::now());
@@ -43,20 +59,19 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(state::AppState::load())
+        .manage::<Shared>(Arc::new(AppState::load()))
         .manage(dirwatch::PanelWatch::default())
         .setup(|app| {
-            let state = app.state::<state::AppState>();
-            let _ = state.handle.set(app.handle().clone());
-            let home = state.home.clone();
-            volwatch::start(app.handle().clone(), home);
+            let state = app.state::<Shared>().inner().clone();
+            state.host.set(Arc::new(TauriHost(app.handle().clone())));
+            volwatch::start(state.clone(), state.home.clone());
             fnkey::start(app.handle().clone());
             let search = state::lock(&state.settings).search.clone();
             state.search.start_live();
             state.search.start(&search);
             state.search.start_ticker();
-            let keymap = state::lock(&app.state::<state::AppState>().keymap).clone();
-            let mods = state::lock(&app.state::<state::AppState>().settings).modifiers;
+            let keymap = state::lock(&state.keymap).clone();
+            let mods = state::lock(&state.settings).modifiers;
             app.set_menu(menu::build(app.handle(), &keymap, &mods)?)?;
             Ok(())
         })
@@ -64,9 +79,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             quit::quit_app,
-            stats::app_stats,
+            commands::app_stats,
             commands::list_dir,
-            dirwatch::watch_panel_folder,
+            commands::watch_panel_folder,
             commands::list_volumes,
             commands::nearest_existing,
             commands::paths_exist,
@@ -85,9 +100,9 @@ fn main() {
             commands::mkdir,
             commands::rename,
             commands::multi_rename,
-            smb::smb_browse,
-            smb::smb_list_shares,
-            smb::share_links,
+            commands::smb_browse,
+            commands::smb_list_shares,
+            commands::share_links,
             commands::view_content,
             commands::view_text_as,
             commands::quick_look,
@@ -112,45 +127,47 @@ fn main() {
             commands::open_keyboard_settings,
             dragdrop::start_drag,
             dragdrop::drag_modifiers,
-            remote::chmod,
-            remote::servers_load,
-            remote::servers_save,
-            remote::server_secret_set,
-            remote::connect,
-            remote::disconnect,
-            remote::list_connections,
-            remote::smb_shares,
-            remote::smb_unmount,
-            remote::connect_cancel,
-            remote::master_unlock,
-            remote::master_set,
-            remote::master_status,
-            remote::import_key,
-            translocation::fix_quarantine,
-            audio::audio_play,
-            audio::audio_stop,
-            audio::audio_seek,
-            audio::audio_pause,
-            audio::audio_volume,
-            audio::audio_outputs,
-            icons::file_icons,
-            fonts::fixed_fonts,
-            clipboard::clipboard_write,
-            clipboard::clipboard_files,
-            openwith::open_with_apps,
-            openwith::open_with,
-            openwith::show_in_finder,
-            dirsync::sync_compare,
-            dirsync::sync_cancel,
-            branchview::branch_list,
-            branchview::branch_cancel,
-            search::commands::search_status,
-            search::commands::search_build,
-            search::commands::search_start,
-            search::commands::search_cancel,
-            search::commands::search_forget,
-            search::commands::search_rebuild,
-            search::commands::search_refresh,
+            commands::chmod,
+            commands::servers_load,
+            commands::servers_save,
+            commands::server_secret_set,
+            commands::connect,
+            commands::disconnect,
+            commands::list_connections,
+            commands::smb_shares,
+            commands::smb_unmount,
+            commands::connect_cancel,
+            commands::master_unlock,
+            commands::master_set,
+            commands::master_status,
+            commands::import_key,
+            commands::fix_quarantine,
+            commands::audio_play,
+            commands::audio_stop,
+            commands::audio_seek,
+            commands::audio_pause,
+            commands::audio_volume,
+            commands::audio_outputs,
+            commands::file_icons,
+            commands::fixed_fonts,
+            commands::clipboard_write,
+            commands::clipboard_files,
+            commands::open_with_apps,
+            commands::open_with,
+            commands::show_in_finder,
+            commands::sync_compare,
+            commands::sync_cancel,
+            commands::branch_list,
+            commands::branch_cancel,
+            commands::search_status,
+            commands::search_build,
+            commands::search_start,
+            commands::search_cancel,
+            commands::search_forget,
+            commands::search_rebuild,
+            commands::search_refresh,
+            commands::search_acquire,
+            commands::search_release,
         ])
         .on_window_event(|window, event| {
             // Closing the main window (Exit, Alt+F4, red button) quits fxfm,
@@ -169,13 +186,13 @@ fn main() {
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 // Cmd+Q (NSApp terminate) only delivers Exit, never ExitRequested.
-                commands::flush_session(&app.state::<state::AppState>());
-                app.state::<state::AppState>().search.shutdown();
+                api::flush_session(&app.state::<Shared>());
+                app.state::<Shared>().search.shutdown();
             }
             if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
                 // Cancelled operations remove their partial output; give them
                 // a moment before the process exits.
-                let jobs = &app.state::<state::AppState>().jobs;
+                let jobs = &app.state::<Shared>().jobs;
                 if !jobs.cancel_all(Duration::from_secs(3)) {
                     eprintln!("fxfm: exiting with jobs still running");
                 }
@@ -184,7 +201,7 @@ fn main() {
                 // Server connections close. View/edit copies of archive and
                 // server files go; edited copies that were not uploaded stay
                 // (listed in pending-edits.json).
-                let state = app.state::<state::AppState>();
+                let state = app.state::<Shared>();
                 state.audio.shutdown();
                 state.remote.close_all(&state.vfs);
                 state.edits.exit_cleanup();
