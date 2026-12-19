@@ -17,6 +17,7 @@ pub mod jobs;
 pub mod keychain;
 pub mod launch;
 pub mod openwith;
+pub mod pdf;
 pub mod remote;
 pub mod search;
 pub mod smb;

@@ -254,47 +254,61 @@ export struct FKey {
 }
 
 
-/// fxfm's drawn 16×16 icons ("classic" style).
+/// fxfm's own row icons: drawn 16×16 shapes ("classic" in colour, "outline" in the row's
+/// text colour) or emoji. kind: 0 up, 1 folder, 2 file, 3 archive, 4 media, 5 PDF.
+/// style: 0 classic, 1 outline, 2 emoji.
 component Icon inherits Rectangle {
     in property <int> kind;
     in property <length> size;
+    in property <int> style;
+    in property <color> fg;
+    property <bool> drawn: style != 2;
+    property <bool> outline: style == 1;
+    property <bool> doc: kind >= 2;
     width: size;
     height: size;
-    if kind == 0: Path {
+    if style == 2: Text {
+        width: parent.width; height: parent.height;
+        horizontal-alignment: center; vertical-alignment: center;
+        font-size: root.size * 0.85;
+        text: kind == 0 ? "⬆\u{FE0F}" : kind == 1 ? "📁" : kind == 3 ? "🗜\u{FE0F}" : kind == 4 ? "🎬" : kind == 5 ? "📕" : "📄";
+    }
+    if drawn && kind == 0: Path {
         width: parent.width; height: parent.height;
         viewbox-width: 16; viewbox-height: 16;
         commands: "M8 2.5l4.5 4.5H9.8v6.5H6.2V7H3.5z";
-        fill: #9ab7e6; stroke: #4a6aa0; stroke-width: 1px;
+        fill: outline ? transparent : #9ab7e6; stroke: outline ? fg : #4a6aa0; stroke-width: 1px;
     }
-    if kind == 1: Path {
+    if drawn && kind == 1: Path {
         width: parent.width; height: parent.height;
         viewbox-width: 16; viewbox-height: 16;
         commands: "M1.5 3.5h4.2l1.5 1.5h7.3v8.5h-13z";
-        fill: #f2c14e; stroke: #a87d1e; stroke-width: 1px;
+        fill: outline ? transparent : #f2c14e; stroke: outline ? fg : #a87d1e; stroke-width: 1px;
     }
-    if kind >= 2: Path {
+    if drawn && doc: Path {
         width: parent.width; height: parent.height;
         viewbox-width: 16; viewbox-height: 16;
         commands: "M3.5 1.5h6l3 3v10h-9z";
-        fill: kind == 3 ? #e6d3a3 : #f7f7f2; stroke: kind == 3 ? #8a6d3b : #8a8a8a; stroke-width: 1px;
+        fill: outline ? transparent : kind == 3 ? #e6d3a3 : #f7f7f2;
+        stroke: outline ? fg : kind == 3 ? #8a6d3b : #8a8a8a; stroke-width: 1px;
     }
-    if kind >= 2: Path {
+    if drawn && doc: Path {
         width: parent.width; height: parent.height;
         viewbox-width: 16; viewbox-height: 16;
         commands: "M9.5 1.5v3h3";
-        stroke: kind == 3 ? #8a6d3b : #8a8a8a; stroke-width: 1px;
+        stroke: outline ? fg : kind == 3 ? #8a6d3b : #8a8a8a; stroke-width: 1px;
     }
-    if kind == 3: Path {
+    if drawn && kind == 3: Path {
         width: parent.width; height: parent.height;
         viewbox-width: 16; viewbox-height: 16;
         commands: "M6.5 3v1.2M6.5 5.4v1.2M6.5 7.8v1.2M6.5 10.2v1.2";
-        stroke: #8a6d3b; stroke-width: 1px;
+        stroke: outline ? fg : #8a6d3b; stroke-width: 1px;
     }
-    if kind == 4: Path {
+    if drawn && kind == 4: Path {
         width: parent.width; height: parent.height;
         viewbox-width: 16; viewbox-height: 16;
         commands: "M6.5 7.5l3.5 2-3.5 2z";
-        fill: #2f6fd0;
+        fill: outline ? fg : #2f6fd0;
     }
 }
 
@@ -321,6 +335,7 @@ component PanelView inherits Rectangle {
     in property <length> font-size;
     in property <length> chrome-font;
     in property <string> list-font;
+    in property <int> icon-style;
     in property <color> list-bg;
     in property <bool> show-drives;
     in property <bool> show-head;
@@ -496,6 +511,8 @@ component PanelView inherits Rectangle {
                         width: root.font-size * 1.1;
                         if !r.has-img: Icon {
                             kind: r.icon;
+                            style: root.icon-style;
+                            fg: r.fg;
                             size: root.font-size * 1.1;
                             y: (root.row-h - self.size) / 2;
                         }
@@ -507,7 +524,7 @@ component PanelView inherits Rectangle {
                             image-fit: contain;
                         }
                     }
-                    Text {
+                    nt := Text {
                         text: r.text;
                         color: r.fg;
                         font-family: root.list-font;
@@ -523,7 +540,30 @@ component PanelView inherits Rectangle {
                 height: 2px;
                 background: Theme.active;
             }
+            // The row under the pointer, and whether its name is cut off (the name cell is the
+            // row less its padding, icon and spacing).
+            property <int> hover-row: ta.has-hover && ta.mouse-y / root.row-h < root.rows.length ? floor(ta.mouse-y / root.row-h) : -1;
+            hover-probe := Text {
+                visible: false;
+                text: list.hover-row >= 0 ? root.rows[list.hover-row].text : "";
+                font-family: root.list-font;
+                font-size: root.font-size;
+                font-weight: list.hover-row >= 0 && root.rows[list.hover-row].bold ? 700 : 400;
+            }
             ta := TouchArea {
+                // A cut-off name shows whole (TC); plain text, not markdown. On this area, not on
+                // the rows: it lies over them and takes the pointer.
+                if list.hover-row >= 0 && hover-probe.preferred-width > list.width - 12px - root.font-size * 1.35: Tooltip {
+                    Rectangle {
+                        background: Theme.tip;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding: 4px;
+                            Text { text: hover-probe.text; color: Theme.text; font-family: root.list-font; font-size: root.font-size; }
+                        }
+                    }
+                }
                 pointer-event(e) => {
                     if (e.kind == PointerEventKind.up) {
                         root.press-row = -1;
@@ -683,6 +723,7 @@ export component MainWindow inherits Window {
     in property <length> font-size: 17px;
     in property <length> chrome-font: root.font-size * 0.88;
     in property <string> list-font;
+    in property <int> icon-style;
     in property <color> list-bg: #000000;
     in property <bool> show-drives;
     in property <bool> show-head: true;
@@ -817,6 +858,10 @@ export component MainWindow inherits Window {
     callback srv-key(string, bool, bool, bool, bool, bool) -> bool;
     callback srv-row(int, bool);
     callback srv-button(string);
+    callback srv-layout-done();
+    in-out property <length> srv-win-w: 760px;
+    in-out property <length> srv-win-h: 560px;
+    in-out property <bool> srv-maxed;
     in property <SrvFormInfo> srvform;
     in-out property <string> sf-name;
     in-out property <string> sf-host;
@@ -977,6 +1022,7 @@ export component MainWindow inherits Window {
                     font-size: root.font-size;
                     chrome-font: root.chrome-font;
                     list-font: root.list-font;
+                    icon-style: root.icon-style;
                     list-bg: root.list-bg;
                     show-drives: root.show-drives;
                     show-head: root.show-head;
@@ -1026,6 +1072,7 @@ export component MainWindow inherits Window {
                     font-size: root.font-size;
                     chrome-font: root.chrome-font;
                     list-font: root.list-font;
+                    icon-style: root.icon-style;
                     list-bg: root.list-bg;
                     show-drives: root.show-drives;
                     show-head: root.show-head;
@@ -1411,6 +1458,10 @@ export component MainWindow inherits Window {
         key(t, c, a, s, m, l) => { return root.srv-key(t, c, a, s, m, l); }
         pick(i, d) => { root.srv-row(i, d); }
         button(id) => { root.srv-button(id); }
+        win-w <=> root.srv-win-w;
+        win-h <=> root.srv-win-h;
+        maxed <=> root.srv-maxed;
+        layout-done => { root.srv-layout-done(); }
     }
 
     sfd := ServerForm {

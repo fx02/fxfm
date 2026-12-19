@@ -1,6 +1,6 @@
 [package]
 name = "fxfm-native"
-version = "0.1.39"
+version = "0.1.40"
 edition = "2021"
 description = "fxfm without a webview: the native (Slint) shell, in progress"
 license = "MIT"

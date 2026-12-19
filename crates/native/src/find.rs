@@ -189,6 +189,33 @@ impl App {
         ui.set_chrome_font(self.settings.font_size.clamp(8, 40) as f32 * 0.88);
         ui.set_name(m.query.as_str().into());
         ui.set_text(m.text.as_str().into());
+        let cols = fxfm_ui_model::results::result_columns_json(
+            self.layouts
+                .get("find")
+                .and_then(|l| l.get("columns"))
+                .unwrap_or(&serde_json::Value::Null),
+        );
+        for c in &cols {
+            let w = c.width as f32;
+            match c.column {
+                fxfm_ui_model::results::ResultColumn::Name => ui.set_name_w(w),
+                fxfm_ui_model::results::ResultColumn::Folder => {
+                    ui.set_folder_cw(w);
+                    ui.set_folder_hidden(c.hidden);
+                }
+                fxfm_ui_model::results::ResultColumn::Size => {
+                    ui.set_size_cw(w);
+                    ui.set_size_hidden(c.hidden);
+                }
+                fxfm_ui_model::results::ResultColumn::Date => {
+                    ui.set_date_cw(w);
+                    ui.set_date_hidden(c.hidden);
+                }
+            }
+        }
+        ui.on_columns_changed(|| {
+            with(|app| app.find_keep_columns());
+        });
         ui.on_key(|t, c, a, s, m| {
             let m = SlintMods {
                 control: c,
@@ -262,16 +289,47 @@ impl App {
         }
     }
 
+    /// A column was resized, shown or hidden: kept in the session (`layouts.find.columns`).
+    fn find_keep_columns(&mut self) {
+        let Some(w) = self.find.win.as_ref() else {
+            return;
+        };
+        let ui = &w.ui;
+        let col = |id: &str, width: f32, hidden: bool| serde_json::json!({ "id": id, "width": f64::from(width).round(), "hidden": hidden });
+        let columns = serde_json::json!([
+            col("name", ui.get_name_w(), false),
+            col("folder", ui.get_folder_cw(), ui.get_folder_hidden()),
+            col("size", ui.get_size_cw(), ui.get_size_hidden()),
+            col("date", ui.get_date_cw(), ui.get_date_hidden()),
+        ]);
+        let l = self
+            .layouts
+            .entry("find".into())
+            .or_insert_with(|| serde_json::json!({}));
+        if !l.is_object() {
+            *l = serde_json::json!({});
+        }
+        if let Some(m) = l.as_object_mut() {
+            m.insert("columns".into(), columns);
+        }
+        self.schedule_save();
+    }
+
     /// The window goes: the search stops; the results and options stay for the session.
     /// Keeps the window's place and size and its sort in the session.
     pub(crate) fn find_keep_layout(&mut self) {
         let Some(w) = self.find.win.as_ref() else {
             return;
         };
+        let old = self.layouts.get("find").cloned();
         let mut l = crate::app::window_geom(w.ui.window())
-            .or_else(|| self.layouts.get("find").cloned())
+            .or_else(|| old.clone())
             .unwrap_or_else(|| serde_json::json!({}));
         if let Some(m) = l.as_object_mut() {
+            // The columns stay as they were kept.
+            if let Some(c) = old.as_ref().and_then(|o| o.get("columns")) {
+                m.insert("columns".into(), c.clone());
+            }
             m.insert(
                 "sortBy".into(),
                 w.sort.map_or(serde_json::Value::Null, |s| s.by.id().into()),
@@ -379,6 +437,7 @@ impl App {
                     dir: it.is_dir,
                     stale: !it.mounted,
                     marked: many && w.marked.contains(&it.path),
+                    path: it.path.clone().into(),
                 }
             })
             .collect();

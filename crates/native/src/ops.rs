@@ -1231,8 +1231,8 @@ impl App {
 
     // ------------------------------------------------------------------ quit
 
-    /// Exit: asks first while operations run or wait; a second Quit within a few seconds
-    /// quits without asking.
+    /// Exit: asks first while operations run or wait; a second Quit within a few seconds,
+    /// while that question waits, quits without asking.
     pub(crate) fn exit(&mut self) {
         let running = self.ops.running();
         let waiting = self.ops.queued.len();
@@ -1244,7 +1244,8 @@ impl App {
             self.quit_now();
             return;
         }
-        if self.dialogs.is_open() && self.ops.quit_asked.is_some() {
+        // The question already waits (behind another dialog, or shown longer than 5 s).
+        if self.ops.quit_asked.is_some() {
             return;
         }
         self.ops.quit_asked = Some(std::time::Instant::now());
@@ -1267,6 +1268,8 @@ impl App {
         );
         spec.default = 1;
         self.ask(spec, |app, a| {
+            // Answered: the next Quit asks again.
+            app.ops.quit_asked = None;
             if a.value == Some("quit") {
                 app.quit_now();
             }

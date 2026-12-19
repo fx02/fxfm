@@ -1332,6 +1332,8 @@ fn a_freed_index_keeps_what_a_replay_cannot_restore() {
     t.svc.build();
     wait_ready(&t);
     t.svc.acquire();
+    // Under load the index may have been freed already; acquire loads it again.
+    wait_for("index loaded", || t.svc.0.read().is_some());
     t.svc.forget(&t.p("a/hello.txt"));
     t.svc.release();
     wait_for("index freed", || freed(&t));

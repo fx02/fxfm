@@ -287,6 +287,8 @@ pub struct DragEnded {
     pub result: &'static str,
     pub operation: Option<&'static str>,
     pub message: Option<String>,
+    /// Cancelled with the mouse button still down (Esc): no drop anywhere.
+    pub escaped: bool,
 }
 
 impl DragEnded {
@@ -295,6 +297,7 @@ impl DragEnded {
             result: "error",
             operation: None,
             message: Some(message),
+            escaped: false,
         }
     }
 
@@ -552,6 +555,7 @@ mod native {
                     result,
                     operation: Some(operation_name(op.0)),
                     message: None,
+                    escaped: op == NSDragOperation::None && NSEvent::pressedMouseButtons() & 1 != 0,
                 };
                 ended.emit(&self.ivars().host);
             }
@@ -606,6 +610,7 @@ mod native {
                 result: "cancelled",
                 operation: Some("none"),
                 message: None,
+                escaped: false,
             };
             ended.emit(host);
             return Ok(());
@@ -853,6 +858,7 @@ mod native {
                 result: if op == "none" { "cancelled" } else { "dropped" },
                 operation: Some(op),
                 message: None,
+                escaped: false,
             };
             ended.emit(&h);
             for id in ids_end.borrow_mut().drain(..) {

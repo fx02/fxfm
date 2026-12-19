@@ -136,7 +136,35 @@ impl App {
             mounted,
             dirty: true,
         });
+        // The size and maximized state it was left at (the place is centred again).
+        if let Some(ui) = self.ui.upgrade() {
+            let l = self.layouts.get("connect");
+            let n = |k: &str| l.and_then(|l| l.get(k)).and_then(serde_json::Value::as_f64);
+            ui.set_srv_win_w(n("w").unwrap_or(760.0) as f32);
+            ui.set_srv_win_h(n("h").unwrap_or(560.0) as f32);
+            ui.set_srv_maxed(
+                l.and_then(|l| l.get("max"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            );
+        }
         self.focus_changed = true;
+    }
+
+    /// The Connect dialog was resized or maximized: kept for the next Ctrl+F.
+    pub(crate) fn srv_keep_layout(&mut self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        self.layouts.insert(
+            "connect".into(),
+            serde_json::json!({
+                "w": f64::from(ui.get_srv_win_w()).round(),
+                "h": f64::from(ui.get_srv_win_h()).round(),
+                "max": ui.get_srv_maxed(),
+            }),
+        );
+        self.schedule_save();
     }
 
     fn srv_close(&mut self) {

@@ -2640,7 +2640,7 @@ dependencies = [
 
 [[package]]
 name = "fxfm"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "block2 0.6.2",
  "fxfm-backend",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "fxfm-backend"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "fxfm-core"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "argon2 0.5.3",
  "async-trait",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "fxfm-native"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "block2 0.6.2",
  "fxfm-backend",
@@ -2750,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "fxfm-ui-model"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "fancy-regex",
  "fxfm-core",

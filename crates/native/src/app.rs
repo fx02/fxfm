@@ -476,6 +476,12 @@ impl App {
         ui.set_row_h(self.row_h);
         // "" = the system font (Slint's default), as in the webview.
         ui.set_list_font(SharedString::from(s.font_family.as_str()));
+        // Drawn icons: Finder's fall back to the classic ones until they arrive.
+        ui.set_icon_style(match s.icons.as_str() {
+            "outline" => 1,
+            "emoji" => 2,
+            _ => 0,
+        });
         ui.set_list_bg(color(&s.colors.background));
         ui.set_show_drives(s.show_drive_bar);
         ui.set_show_head(s.show_panel_header);
@@ -784,34 +790,39 @@ impl App {
         }
         let state = self.state.clone();
         let here = self.panel_ref(i).location.clone();
-        self.show_message(format!(
+        let opening = format!(
             "Opening {}…",
             fxfm_ui_model::location::last_component(&path)
-        ));
+        );
+        self.show_message(opening.clone());
         std::thread::spawn(move || {
             let r = api::view_copy(&state, &path);
-            later(move |app| match r {
-                Ok(local) => {
-                    let r = open_default(&local.to_string_lossy());
-                    app.show_message(match r {
-                        Ok(()) => String::new(),
-                        Err(e) => format!("Cannot open: {e}"),
-                    });
+            later(move |app| {
+                // "Opening…" goes when done; any other message stays.
+                if !app.message_error && app.message == opening {
+                    app.show_message(String::new());
                 }
-                Err(e) if link && e == fxfm_ui_model::remote::REMOTE_FOLDER_REFUSED => {
-                    if app.panel_ref(i).location == here {
-                        app.go(i, &path, None);
-                    }
-                }
-                Err(e) => {
-                    let again = path.clone();
-                    let asked = app.ask_password(&e, move |app, ok| {
-                        if ok {
-                            app.open_default_copy(i, again, link);
+                match r {
+                    Ok(local) => {
+                        if let Err(e) = open_default(&local.to_string_lossy()) {
+                            app.show_error(format!("Cannot open: {e}"));
                         }
-                    });
-                    if !asked {
-                        app.show_error(format!("Cannot open: {e}"));
+                    }
+                    Err(e) if link && e == fxfm_ui_model::remote::REMOTE_FOLDER_REFUSED => {
+                        if app.panel_ref(i).location == here {
+                            app.go(i, &path, None);
+                        }
+                    }
+                    Err(e) => {
+                        let again = path.clone();
+                        let asked = app.ask_password(&e, move |app, ok| {
+                            if ok {
+                                app.open_default_copy(i, again, link);
+                            }
+                        });
+                        if !asked {
+                            app.show_error(format!("Cannot open: {e}"));
+                        }
                     }
                 }
             });
@@ -1428,10 +1439,14 @@ impl App {
     /// Writes the session (with the window's place and size).
     pub fn save_now(&mut self) {
         if let Some(ui) = self.ui.upgrade() {
-            if let Some((x, y, w, h)) = window_place(ui.window()) {
+            if let Some((pos, w, h)) = window_place(ui.window()) {
+                let (x, y) = pos
+                    .map(|(x, y)| (x.round() as i32, y.round() as i32))
+                    .or_else(|| self.window.as_ref().map(|g| (g.x, g.y)))
+                    .unwrap_or((0, 0));
                 self.window = Some(WindowGeom {
-                    x: x.round() as i32,
-                    y: y.round() as i32,
+                    x,
+                    y,
                     w: w.round() as u32,
                     h: h.round() as u32,
                 });
@@ -1721,6 +1736,7 @@ impl App {
                         match icon_kind(&e.entry) {
                             IconKind::Archive => 3,
                             IconKind::Media => 4,
+                            IconKind::None if is_pdf(&e.entry.name) => 5,
                             IconKind::None => 2,
                         }
                     },
@@ -2106,6 +2122,9 @@ fn connect(ui: &MainWindow) {
     ui.on_srv_button(|id| {
         with(|a| a.srv_button(&id));
     });
+    ui.on_srv_layout_done(|| {
+        with(|a| a.srv_keep_layout());
+    });
     ui.on_sf_key_pressed(move |text, c, a, s, m| {
         with(|app| app.srvform_key(&text, mods(c, a, s, m))).unwrap_or(false)
     });
@@ -2171,17 +2190,30 @@ fn connect(ui: &MainWindow) {
     });
 }
 
+/// A window's origin, when the platform tells it (Wayland does not).
+pub(crate) type Origin = Option<(f64, f64)>;
+
 /// A window's place and size, logical pixels, in the terms `set_window_place` takes. Measured
 /// on macOS: Slint's `set_position` puts the frame where asked, but Slint's `position` and
 /// winit's `outer_position` read the title bar's height (28 px) less, so windows crept up at
-/// every start. winit's `inner_position` reads what `set_position` takes.
-pub(crate) fn window_place(w: &slint::Window) -> Option<(f64, f64, f64, f64)> {
+/// every start. winit's `inner_position` reads what `set_position` takes; elsewhere Slint
+/// places the outer frame, as `outer_position` reads it.
+pub(crate) fn window_place(w: &slint::Window) -> Option<(Origin, f64, f64)> {
     use slint::winit_030::WinitWindowAccessor;
     w.with_winit_window(|ww| {
         let scale = ww.scale_factor();
-        let pos = ww.inner_position().ok()?.to_logical::<f64>(scale);
+        // macOS: Slint's set_position takes the content origin (measured); elsewhere it
+        // places the outer frame. Wayland tells no position at all: the size is still kept.
+        #[cfg(target_os = "macos")]
+        let pos = ww.inner_position();
+        #[cfg(not(target_os = "macos"))]
+        let pos = ww.outer_position();
+        let pos = pos.ok().map(|p| {
+            let p = p.to_logical::<f64>(scale);
+            (p.x, p.y)
+        });
         let size = ww.inner_size().to_logical::<f64>(scale);
-        (size.width > 0.0 && size.height > 0.0).then_some((pos.x, pos.y, size.width, size.height))
+        (size.width > 0.0 && size.height > 0.0).then_some((pos, size.width, size.height))
     })
     .flatten()
 }
@@ -2193,11 +2225,12 @@ pub(crate) fn set_window_place(w: &slint::Window, x: f64, y: f64) {
 
 /// A window's place and size for a saved layout.
 pub(crate) fn window_geom(w: &slint::Window) -> Option<serde_json::Value> {
-    window_place(w).map(|(x, y, width, height)| {
-        serde_json::json!({
+    window_place(w).map(|(pos, width, height)| match pos {
+        Some((x, y)) => serde_json::json!({
             "x": x.round(), "y": y.round(),
             "width": width.round(), "height": height.round(),
-        })
+        }),
+        None => serde_json::json!({ "width": width.round(), "height": height.round() }),
     })
 }
 
@@ -2215,4 +2248,12 @@ pub(crate) fn apply_window_geom(w: &slint::Window, saved: Option<&serde_json::Va
     if let (Some(x), Some(y)) = (n("x"), n("y")) {
         set_window_place(w, x, y);
     }
+}
+
+/// A PDF file, by name (its own emoji in the Emoji icon style).
+fn is_pdf(name: &str) -> bool {
+    name.len() > 4
+        && name
+            .get(name.len() - 4..)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(".pdf"))
 }

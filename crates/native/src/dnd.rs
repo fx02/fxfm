@@ -150,8 +150,10 @@ impl App {
         };
         own.ended_at = Some(Instant::now());
         if result == "cancelled" && own.drag.promised {
-            // Nobody took the promise: over this window it is a drop between the panels.
-            if self.pointer_over_window() {
+            // Nobody took the promise: released over this window it is a drop between the
+            // panels (Esc, with the button still down, drops nothing).
+            let escaped = p.get("escaped").and_then(|v| v.as_bool()) == Some(true);
+            if !escaped && self.pointer_over_window() {
                 self.dnd.dropped.clear();
                 self.drop_files();
             }
@@ -234,8 +236,6 @@ impl App {
         self.copy_move_to(kind, paths, cwd, names, dest, marks, true);
     }
 
-    /// The panel (and entry index) under the pointer; without a pointer position the active
-    /// panel's folder.
     /// The mouse is inside this window's content now.
     fn pointer_over_window(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -256,6 +256,8 @@ impl App {
         false
     }
 
+    /// The panel (and entry index) under the pointer; without a pointer position the active
+    /// panel's folder.
     fn drop_point(&self) -> Option<(usize, Option<usize>)> {
         #[cfg(target_os = "macos")]
         let at = self

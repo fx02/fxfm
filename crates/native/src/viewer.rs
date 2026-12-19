@@ -1,19 +1,20 @@
 //! F3 (phase 8): the viewer window, as the webview's `ui/viewer.js`. Text and hex dumps are
 //! lines (Ctrl+F finds, 1/2/3 read the text as UTF-8, windows-1250 or ISO-8859-2), images
-//! are shown fitted, PDFs get the Quick Look button. Files in archives and on servers are
+//! are shown fitted, PDF pages are drawn as they scroll into view (macOS), with a Quick
+//! Look button. Files in archives and on servers are
 //! viewed through a local copy; the title and the image status show the original location.
 //! Escape, F3 and Ctrl+W close the window.
 
 use crate::app::{later, with, App};
 use crate::keys::{self, SlintMods};
-use crate::{ViewerInfo, ViewerWindow};
+use crate::{PdfPage, ViewerInfo, ViewerWindow};
 use fxfm_backend::api;
 use fxfm_core::viewer::ViewContent;
 use fxfm_ui_model::format::group_thousands;
 use fxfm_ui_model::keys::combo_from_event;
 use fxfm_ui_model::location::{last_component, parse_remote};
 use fxfm_ui_model::viewer::{format_view_status, hex_lines, image_status, ImageInfo};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -48,6 +49,38 @@ pub struct Viewer {
     body_seq: i32,
     /// Counts encoding switches (1/2/3): an older answer is dropped.
     load_seq: u64,
+    pdf: Option<PdfView>,
+}
+
+/// Padding around and gap between PDF pages (as in viewer.slint).
+const PDF_PAD: f32 = 12.0;
+
+/// A PDF in a viewer: a worker thread owns the document and draws the pages asked for.
+struct PdfView {
+    tx: std::sync::mpsc::Sender<(usize, u32)>,
+    /// Height per unit of width, per page.
+    ratios: Vec<f32>,
+    model: Rc<VecModel<PdfPage>>,
+    /// Pixel width each page was asked at (0: not asked, or dropped).
+    asked: Vec<u32>,
+}
+
+/// Pages that overlap `top..top + view_h` when each is `page_w` wide (`ratios`: height per
+/// width), stacked with PDF_PAD around and between them.
+fn visible_pages(ratios: &[f32], page_w: f32, top: f32, view_h: f32) -> std::ops::Range<usize> {
+    let mut y = PDF_PAD;
+    let mut first = None;
+    for (i, r) in ratios.iter().enumerate() {
+        let bottom = y + page_w * r;
+        if bottom >= top && first.is_none() {
+            first = Some(i);
+        }
+        if y > top + view_h {
+            return first.unwrap_or(i)..i;
+        }
+        y = bottom + PDF_PAD;
+    }
+    first.unwrap_or(ratios.len())..ratios.len()
 }
 
 /// The open viewers.
@@ -237,6 +270,7 @@ impl Viewer {
             Ok(ViewContent::Pdf) => {
                 self.info.kind = 2;
                 self.set_status(self.shown.clone());
+                self.open_pdf();
             }
             Err(e) => {
                 self.info.kind = 3;
@@ -279,6 +313,183 @@ impl Viewer {
         if x < left || x + cw * 4.0 > left + view_w {
             self.ui.set_vx(-(x - view_w / 3.0).max(0.0));
         }
+    }
+
+    /// Opens the PDF on a worker thread of its own (AppKit's PDF objects stay on one thread).
+    fn open_pdf(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, u32)>();
+        self.pdf = Some(PdfView {
+            tx,
+            ratios: Vec::new(),
+            model: Rc::new(VecModel::default()),
+            asked: Vec::new(),
+        });
+        let id = self.id;
+        let p = self.local.to_string_lossy().into_owned();
+        std::thread::spawn(move || {
+            let doc = match fxfm_backend::pdf::PdfDoc::open(&p) {
+                Ok(d) => d,
+                Err(e) => {
+                    later(move |app| {
+                        if let Some(v) = app.viewers.get(id) {
+                            let s = format!("{} · {e}", v.shown);
+                            v.set_status(s);
+                        }
+                    });
+                    return;
+                }
+            };
+            let ratios: Vec<f32> = (0..doc.page_count())
+                .map(|i| {
+                    let (w, h) = doc.page_size(i);
+                    if w > 0.0 && h > 0.0 {
+                        (h / w) as f32
+                    } else {
+                        1.414
+                    }
+                })
+                .collect();
+            later(move |app| {
+                if let Some(v) = app.viewers.get(id) {
+                    v.pdf_opened(ratios);
+                }
+            });
+            // The newest request first: a page scrolled past while waiting is not drawn.
+            let mut queue: Vec<(usize, u32)> = Vec::new();
+            loop {
+                if queue.is_empty() {
+                    match rx.recv() {
+                        Ok(r) => queue.push(r),
+                        Err(_) => return,
+                    }
+                }
+                while let Ok(r) = rx.try_recv() {
+                    queue.retain(|q| q.0 != r.0);
+                    queue.push(r);
+                }
+                let Some((page, width)) = queue.pop() else {
+                    continue;
+                };
+                let drawn = doc.render(page, width);
+                later(move |app| {
+                    if let Some(v) = app.viewers.get(id) {
+                        v.pdf_page(page, width, drawn);
+                    }
+                });
+            }
+        });
+    }
+
+    fn pdf_opened(&mut self, ratios: Vec<f32>) {
+        let Some(pdf) = self.pdf.as_mut() else {
+            return;
+        };
+        let n = ratios.len();
+        pdf.model = Rc::new(VecModel::from(
+            ratios
+                .iter()
+                .map(|r| PdfPage {
+                    img: slint::Image::default(),
+                    ready: false,
+                    ratio: *r,
+                })
+                .collect::<Vec<_>>(),
+        ));
+        pdf.asked = vec![0; n];
+        pdf.ratios = ratios;
+        self.ui.set_pages(ModelRc::from(pdf.model.clone()));
+        let pages = if n == 1 {
+            "1 page".to_string()
+        } else {
+            format!("{} pages", group_thousands(n as i64))
+        };
+        let s = format!("{} · {pages}", self.shown);
+        self.set_status(s);
+        self.pdf_update();
+    }
+
+    /// Asks for the pages in view (and one on each side) at the current width, and drops
+    /// the pictures of the others.
+    fn pdf_update(&mut self) {
+        let scale = self.ui.window().scale_factor();
+        let page_w = self.ui.get_page_w();
+        let top = -self.ui.get_pdf_y();
+        let view_h = self.ui.get_pdf_view_h();
+        let Some(pdf) = self.pdf.as_mut() else {
+            return;
+        };
+        let n = pdf.ratios.len();
+        if n == 0 || page_w <= 0.0 {
+            return;
+        }
+        // Rounded up to 100 px, so a small resize draws nothing again.
+        let px = (((page_w * scale) / 100.0).ceil() * 100.0) as u32;
+        let px = px.clamp(100, fxfm_backend::pdf::MAX_SIDE);
+        let seen = visible_pages(&pdf.ratios, page_w, top, view_h);
+        let want = seen.start.saturating_sub(1)..(seen.end + 1).min(n);
+        for i in 0..n {
+            if !want.contains(&i) && pdf.asked[i] != 0 {
+                pdf.asked[i] = 0;
+                pdf.model.set_row_data(
+                    i,
+                    PdfPage {
+                        img: slint::Image::default(),
+                        ready: false,
+                        ratio: pdf.ratios[i],
+                    },
+                );
+            }
+        }
+        let order = seen
+            .clone()
+            .chain(want.clone().filter(|i| !seen.contains(i)));
+        // Sent last is drawn first: the pages in view go last.
+        let mut ask: Vec<usize> = order.filter(|i| pdf.asked[*i] != px).collect();
+        ask.reverse();
+        for i in ask {
+            pdf.asked[i] = px;
+            let _ = pdf.tx.send((i, px));
+        }
+    }
+
+    fn pdf_page(
+        &mut self,
+        page: usize,
+        width: u32,
+        drawn: Result<fxfm_backend::pdf::Page, String>,
+    ) {
+        let Some(pdf) = self.pdf.as_mut() else {
+            return;
+        };
+        if pdf.asked.get(page) != Some(&width) {
+            return;
+        }
+        match drawn {
+            Ok(p) => {
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    &p.rgba, p.width, p.height,
+                );
+                pdf.model.set_row_data(
+                    page,
+                    PdfPage {
+                        img: slint::Image::from_rgba8(buf),
+                        ready: true,
+                        ratio: pdf.ratios[page],
+                    },
+                );
+            }
+            Err(e) => {
+                let s = format!("{} · Page {}: {e}", self.shown, page + 1);
+                self.set_status(s);
+            }
+        }
+    }
+
+    /// Scrolls the PDF by `dy` pixels (clamped to its length).
+    fn pdf_scroll(&mut self, dy: f32) {
+        let max = (self.ui.get_pdf_content_h() - self.ui.get_pdf_view_h()).max(0.0);
+        let y = (-self.ui.get_pdf_y() + dy).clamp(0.0, max);
+        self.ui.set_pdf_y(-y);
     }
 
     fn page_rows(&self) -> f32 {
@@ -426,6 +637,13 @@ impl App {
             let p = ql.to_string_lossy().into_owned();
             with(|app| app.quick_look(p));
         });
+        ui.on_pdf_moved(move || {
+            later(move |app| {
+                if let Some(v) = app.viewers.get(id) {
+                    v.pdf_update();
+                }
+            });
+        });
         ui.window().on_close_requested(move || {
             later(move |app| app.viewers.remove(id));
             slint::CloseRequestResponse::HideWindow
@@ -452,6 +670,7 @@ impl App {
             find_seq: 0,
             body_seq: 0,
             load_seq: 0,
+            pdf: None,
         };
         v.ui.set_info(v.info.clone());
         if let Err(e) = v.ui.show() {
@@ -519,6 +738,20 @@ impl App {
                 return true;
             }
         }
+        if v.info.kind == 2 && v.pdf.is_some() {
+            let view = v.ui.get_pdf_view_h();
+            let step = 40.0;
+            match combo.as_str() {
+                "Up" => v.pdf_scroll(-step),
+                "Down" => v.pdf_scroll(step),
+                "PageUp" | "Shift+Space" => v.pdf_scroll(-(view - step).max(step)),
+                "PageDown" | "Space" => v.pdf_scroll((view - step).max(step)),
+                "Home" | "Ctrl+Home" => v.pdf_scroll(f32::MIN / 4.0),
+                "End" | "Ctrl+End" => v.pdf_scroll(f32::MAX / 4.0),
+                _ => return false,
+            }
+            return true;
+        }
         if v.info.kind != 0 {
             return false;
         }
@@ -561,6 +794,19 @@ mod tests {
 
     fn lines(s: &[&str]) -> Vec<Vec<char>> {
         s.iter().map(|l| fold(l)).collect()
+    }
+
+    #[test]
+    fn visible_pages_follow_the_scroll() {
+        // Pages 100 px wide and 100 px high, 12 px around and between: page i starts at
+        // 12 + 112 i.
+        let r = [1.0_f32; 5];
+        assert_eq!(visible_pages(&r, 100.0, 0.0, 50.0), 0..1);
+        assert_eq!(visible_pages(&r, 100.0, 0.0, 150.0), 0..2);
+        assert_eq!(visible_pages(&r, 100.0, 130.0, 50.0), 1..2);
+        assert_eq!(visible_pages(&r, 100.0, 500.0, 300.0), 4..5);
+        assert_eq!(visible_pages(&r, 100.0, 0.0, 10_000.0), 0..5);
+        assert_eq!(visible_pages(&[], 100.0, 0.0, 100.0), 0..0);
     }
 
     #[test]

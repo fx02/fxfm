@@ -17,6 +17,13 @@ export struct ViewerInfo {
     max-chars: int,
 }
 
+/// A PDF page: its picture once drawn (`ready`), and its height per unit of width.
+export struct PdfPage {
+    img: image,
+    ready: bool,
+    ratio: float,
+}
+
 export component ViewerWindow inherits Window {
     preferred-width: 1000px;
     preferred-height: 700px;
@@ -43,6 +50,18 @@ export component ViewerWindow inherits Window {
     callback key(string, bool, bool, bool, bool) -> bool;
     callback find-key(string, bool, bool, bool, bool) -> bool;
     callback quick-look();
+    in property <[PdfPage]> pages;
+    in-out property <length> pdf-y <=> pf.content-y;
+    out property <length> pdf-view-h: pf.height;
+    out property <length> pdf-view-w: pf.width;
+    out property <length> pdf-content-h: col.preferred-height;
+    /// Width of a page on screen (the window less a margin, at most 1400 px).
+    out property <length> page-w: max(100px, min(pf.width - 40px, 1400px));
+    /// The PDF was scrolled or resized: draw the pages now in view.
+    callback pdf-moved();
+    changed pdf-y => { root.pdf-moved(); }
+    changed pdf-view-w => { root.pdf-moved(); }
+    changed pdf-view-h => { root.pdf-moved(); }
 
     changed find-seq => { fe.focus(); fe.select-all(); }
     changed body-seq => { kfs.focus(); }
@@ -97,9 +116,40 @@ export component ViewerWindow inherits Window {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                 }
-                if root.info.kind == 2: Rectangle {
-                    background: #ffffff;
+                Rectangle {
+                    visible: root.info.kind == 2;
+                    background: root.pages.length > 0 ? #5a5a5a : #ffffff;
+                    pf := Flickable {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: col.preferred-height;
+                        content-width: self.width;
+                        col := VerticalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            alignment: start;
+                            for p in root.pages: HorizontalLayout {
+                                alignment: center;
+                                min-width: 0;
+                                Rectangle {
+                                    width: root.page-w;
+                                    height: root.page-w * p.ratio;
+                                    background: #ffffff;
+                                    if p.ready: Image {
+                                        source: p.img;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        image-fit: fill;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     DlgBtn {
+                        width: self.preferred-width;
+                        height: self.preferred-height;
                         x: parent.width - self.width - 24px;
                         y: 8px;
                         label: "Open in Quick Look";

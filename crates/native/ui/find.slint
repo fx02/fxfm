@@ -15,6 +15,8 @@ export struct FindRow {
     stale: bool,
     /// One of several selected rows.
     marked: bool,
+    /// The full path (the row's tooltip).
+    path: string,
 }
 
 /// `scope`: 0 Everywhere, 1 Current folder. `sort-col`: -1 the search's order, else the
@@ -58,7 +60,36 @@ component Head inherits Rectangle {
         overflow: elide;
         vertical-alignment: center;
     }
-    TouchArea { clicked => { root.clicked(); } }
+    callback menu(length, length);
+    /// Dragged by its right edge: the new width (not below 40 px), then `resized`.
+    callback drag-width(length);
+    callback resized();
+    TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    Rectangle {
+        x: parent.width - 4px;
+        width: 6px;
+        background: gta.has-hover || gta.pressed ? Theme.border : transparent;
+        gta := TouchArea {
+            mouse-cursor: col-resize;
+            moved => {
+                if (self.pressed) {
+                    root.drag-width(max(40px, root.width + self.mouse-x - self.pressed-x));
+                }
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.up) {
+                    root.resized();
+                }
+            }
+        }
+    }
 }
 
 export component FindWindow inherits Window {
@@ -95,12 +126,69 @@ export component FindWindow inherits Window {
     }
     forward-focus: nf;
 
-    // Column widths: Size and Date fixed, Name and Folder share the rest.
-    property <length> size-w: 90px;
-    property <length> date-w: 140px;
-    property <length> rest: max(200px, root.width - 24px - root.size-w - root.date-w - 18px);
-    property <length> name-w: root.rest * 0.45;
-    property <length> folder-w: root.rest - root.name-w;
+    // Columns (Rust sets the saved layout): widths, and Folder/Size/Date hidden or not.
+    in-out property <length> name-w: 250px;
+    in-out property <length> folder-cw: 280px;
+    in-out property <length> size-cw: 90px;
+    in-out property <length> date-cw: 140px;
+    in-out property <bool> folder-hidden;
+    in-out property <bool> size-hidden;
+    in-out property <bool> date-hidden;
+    /// A column was resized or shown/hidden: keep the layout.
+    callback columns-changed();
+    property <length> folder-w: root.folder-hidden ? 0 : root.folder-cw;
+    property <length> size-w: root.size-hidden ? 0 : root.size-cw;
+    property <length> date-w: root.date-hidden ? 0 : root.date-cw;
+    property <length> menu-x;
+    property <length> menu-y;
+
+    function show-col-menu(x: length, y: length) {
+        root.menu-x = x;
+        root.menu-y = y;
+        colmenu.show();
+    }
+    // Right click on the header: show or hide Folder, Size and Date (Name always shows).
+    colmenu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        Rectangle {
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: #00000060;
+            VerticalLayout {
+                padding: 4px;
+                for c[i] in [
+                    { label: "Folder", on: !root.folder-hidden },
+                    { label: "Size", on: !root.size-hidden },
+                    { label: "Date", on: !root.date-hidden },
+                ]: Rectangle {
+                    height: root.row-h;
+                    min-width: 120px;
+                    background: mta.has-hover ? Theme.soft : transparent;
+                    Text {
+                        x: 6px;
+                        text: (c.on ? "✓  " : "    ") + c.label;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    mta := TouchArea {
+                        clicked => {
+                            if (i == 0) {
+                                root.folder-hidden = !root.folder-hidden;
+                            } else if (i == 1) {
+                                root.size-hidden = !root.size-hidden;
+                            } else {
+                                root.date-hidden = !root.date-hidden;
+                            }
+                            root.columns-changed();
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     FocusScope {
         capture-key-pressed(e) => {
@@ -174,30 +262,42 @@ export component FindWindow inherits Window {
                             sorted: root.info.sort-col == 0;
                             desc: root.info.sort-desc;
                             clicked => { root.set("sort", 0); }
+                            menu(x, y) => { root.show-col-menu(x, y); }
+                            drag-width(w) => { root.name-w = w; }
+                            resized => { root.columns-changed(); }
                         }
-                        Head {
+                        if !root.folder-hidden: Head {
                             x: root.name-w;
                             width: root.folder-w;
                             label: "Folder";
                             sorted: root.info.sort-col == 1;
                             desc: root.info.sort-desc;
                             clicked => { root.set("sort", 1); }
+                            menu(x, y) => { root.show-col-menu(x, y); }
+                            drag-width(w) => { root.folder-cw = w; }
+                            resized => { root.columns-changed(); }
                         }
-                        Head {
+                        if !root.size-hidden: Head {
                             x: root.name-w + root.folder-w;
                             width: root.size-w;
                             label: "Size";
                             sorted: root.info.sort-col == 2;
                             desc: root.info.sort-desc;
                             clicked => { root.set("sort", 2); }
+                            menu(x, y) => { root.show-col-menu(x, y); }
+                            drag-width(w) => { root.size-cw = w; }
+                            resized => { root.columns-changed(); }
                         }
-                        Head {
+                        if !root.date-hidden: Head {
                             x: root.name-w + root.folder-w + root.size-w;
                             width: root.date-w;
                             label: "Date";
                             sorted: root.info.sort-col == 3;
                             desc: root.info.sort-desc;
                             clicked => { root.set("sort", 3); }
+                            menu(x, y) => { root.show-col-menu(x, y); }
+                            drag-width(w) => { root.date-cw = w; }
+                            resized => { root.columns-changed(); }
                         }
                     }
                     Rectangle { height: 1px; background: Theme.border; }
@@ -206,7 +306,7 @@ export component FindWindow inherits Window {
                             height: root.row-h;
                             background: i == root.info.sel ? Theme.soft : (r.marked ? Theme.hover : transparent);
                             property <color> fg: r.stale ? Theme.border : Theme.text;
-                            Text {
+                            nm := Text {
                                 x: 6px;
                                 width: root.name-w - 8px;
                                 text: (r.dir ? "[" : "") + r.name + (r.dir ? "]" : "");
@@ -214,15 +314,16 @@ export component FindWindow inherits Window {
                                 overflow: elide;
                                 vertical-alignment: center;
                             }
-                            Text {
+                            fd := Text {
+                                visible: !root.folder-hidden;
                                 x: root.name-w + 6px;
-                                width: root.folder-w - 8px;
+                                width: max(0px, root.folder-w - 8px);
                                 text: r.folder;
                                 color: fg;
                                 overflow: elide;
                                 vertical-alignment: center;
                             }
-                            Text {
+                            if !root.size-hidden: Text {
                                 x: root.name-w + root.folder-w;
                                 width: root.size-w - 8px;
                                 text: r.size;
@@ -231,7 +332,7 @@ export component FindWindow inherits Window {
                                 overflow: elide;
                                 vertical-alignment: center;
                             }
-                            Text {
+                            if !root.date-hidden: Text {
                                 x: root.name-w + root.folder-w + root.size-w + 6px;
                                 width: root.date-w - 6px;
                                 text: r.date;
@@ -240,6 +341,20 @@ export component FindWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             TouchArea {
+                                // A cut-off name or folder shows the whole path (as the webview).
+                                // On the TouchArea: it lies over the row and takes the pointer.
+                                // Plain text: a path is not markdown.
+                                if nm.preferred-width > nm.width || (!root.folder-hidden && fd.preferred-width > fd.width): Tooltip {
+                                    Rectangle {
+                                        background: Theme.tip;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        HorizontalLayout {
+                                            padding: 4px;
+                                            Text { text: r.path; color: Theme.text; }
+                                        }
+                                    }
+                                }
                                 pointer-event(e) => {
                                     if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                                         root.click(i, e.modifiers.control || e.modifiers.meta, e.modifiers.shift);

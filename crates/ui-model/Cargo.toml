@@ -1,6 +1,6 @@
 [package]
 name = "fxfm-ui-model"
-version = "0.1.39"
+version = "0.1.40"
 edition = "2021"
 
 # The UI's logic without a toolkit: what `ui/lib.mjs` and the panel/app state do in the webview
