@@ -1,8 +1,8 @@
 // F3 viewer window (crates/native/src/viewer.rs): text and hex as lines, images, and PDFs
 // with a Quick Look button, as the webview's ui/viewer.js.
 
-import { ListView, LineEdit } from "std-widgets.slint";
-import { Theme, DlgBtn } from "common.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme, DlgBtn, Field } from "common.slint";
 
 /// What the viewer shows. `kind`: 0 lines (text, hex), 1 image, 2 PDF, 3 nothing yet
 /// (loading, or an error in the status line). `hl-row`: the line of the last find match
@@ -15,6 +15,12 @@ export struct ViewerInfo {
     hl-col: int,
     hl-len: int,
     max-chars: int,
+    /// The text selected with the mouse, from (sel-r0, sel-c0) to (sel-r1, sel-c1) in
+    /// characters (sel-r0 -1: none).
+    sel-r0: int,
+    sel-c0: int,
+    sel-r1: int,
+    sel-c1: int,
 }
 
 /// A PDF page: its picture once drawn (`ready`), and its height per unit of width.
@@ -37,6 +43,8 @@ export component ViewerWindow inherits Window {
     in property <string> mono-font: "Menlo";
     in property <length> font-size: 14px;
     in property <length> chrome-font: 13px;
+    in property <string> dialog-family;
+    default-font-family: root.dialog-family;
     in-out property <string> find-text;
     /// Changes when the find field opens: it takes the focus.
     in property <int> find-seq;
@@ -50,6 +58,9 @@ export component ViewerWindow inherits Window {
     callback key(string, bool, bool, bool, bool) -> bool;
     callback find-key(string, bool, bool, bool, bool) -> bool;
     callback quick-look();
+    /// The mouse pressed or dragged at line, column (characters): selects text.
+    callback sel-press(int, int);
+    callback sel-move(int, int);
     in property <[PdfPage]> pages;
     in-out property <length> pdf-y <=> pf.content-y;
     out property <length> pdf-view-h: pf.height;
@@ -97,6 +108,27 @@ export component ViewerWindow inherits Window {
                             x: 10px + root.info.hl-col * root.char-w;
                             width: max(1, root.info.hl-len) * root.char-w;
                             background: Theme.active;
+                        }
+                        if root.info.sel-r0 >= 0 && i >= root.info.sel-r0 && i <= root.info.sel-r1: Rectangle {
+                            property <int> from: i == root.info.sel-r0 ? root.info.sel-c0 : 0;
+                            property <int> to: i == root.info.sel-r1 ? root.info.sel-c1 : root.info.max-chars + 1;
+                            x: 10px + self.from * root.char-w;
+                            width: max(0, self.to - self.from) * root.char-w;
+                            background: #3a5f99;
+                        }
+                        TouchArea {
+                            mouse-cursor: text;
+                            pointer-event(e) => {
+                                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                    kfs.focus();
+                                    root.sel-press(i, max(0, round((self.mouse-x - 10px) / root.char-w)));
+                                }
+                            }
+                            moved => {
+                                if (self.pressed) {
+                                    root.sel-move(i + floor(self.mouse-y / root.line-h), max(0, round((self.mouse-x - 10px) / root.char-w)));
+                                }
+                            }
                         }
                         Text {
                             x: 10px;
@@ -173,7 +205,7 @@ export component ViewerWindow inherits Window {
                     }
                     reject
                 }
-                fe := LineEdit {
+                fe := Field {
                     width: parent.width;
                     text <=> root.find-text;
                 }

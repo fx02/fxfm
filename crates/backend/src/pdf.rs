@@ -34,6 +34,11 @@ pub struct PdfDoc {
 #[cfg(target_os = "macos")]
 impl PdfDoc {
     pub fn open(path: &str) -> Result<PdfDoc, String> {
+        // A worker thread has no autorelease pool of its own to drain: each call gets one.
+        objc2::rc::autoreleasepool(|_| Self::open_in_pool(path))
+    }
+
+    fn open_in_pool(path: &str) -> Result<PdfDoc, String> {
         use objc2_app_kit::NSPDFImageRep;
         use objc2_foundation::{NSData, NSString};
         let data = NSData::dataWithContentsOfFile(&NSString::from_str(path))
@@ -52,14 +57,22 @@ impl PdfDoc {
 
     /// Size of page `page` (from 0) in points.
     pub fn page_size(&self, page: usize) -> (f64, f64) {
-        self.rep.setCurrentPage(page as isize);
-        let b = self.rep.bounds();
-        (b.size.width, b.size.height)
+        objc2::rc::autoreleasepool(|_| {
+            self.rep.setCurrentPage(page as isize);
+            let b = self.rep.bounds();
+            (b.size.width, b.size.height)
+        })
     }
 
     /// Page `page` `width` pixels wide (see [`render_size`]), on white, as RGBA rows. Drawn into
     /// a bitmap of exactly that size (an NSImage would follow the screen's backing scale).
     pub fn render(&self, page: usize, width: u32) -> Result<Page, String> {
+        // Without a pool the bitmap and its context (up to 16 MB a page) would stay until
+        // the thread ends.
+        objc2::rc::autoreleasepool(|_| self.render_in_pool(page, width))
+    }
+
+    fn render_in_pool(&self, page: usize, width: u32) -> Result<Page, String> {
         use objc2::AnyThread;
         use objc2_app_kit::{
             NSBezierPath, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext,

@@ -2,8 +2,8 @@
 // Everything shown comes from Rust (crates/native/src/app.rs); this file only draws it and
 // reports input.
 
-import { Palette, AboutSlint, LineEdit } from "std-widgets.slint";
-import { Theme, DlgBtn } from "common.slint";
+import { Palette, AboutSlint } from "std-widgets.slint";
+import { Theme, DlgBtn, TipBox, Field } from "common.slint";
 import { ViewerWindow, ViewerInfo } from "viewer.slint";
 import { FindWindow, FindInfo, FindRow } from "find.slint";
 import { SyncWindow, SyncInfo, SyncRow } from "sync.slint";
@@ -35,16 +35,23 @@ export struct Row {
 export struct Tab {
     label: string,
     on: bool,
+    tip: string,
 }
 
 export struct Drive {
     label: string,
     on: bool,
+    tip: string,
 }
 
 /// Everything one panel shows besides its rows.
 export struct PanelInfo {
     active: bool,
+    /// A drop now would go into this panel: its folder (`drop-row` -1) or that folder row.
+    drop-lit: bool,
+    drop-row: int,
+    /// F2: the inline rename field stands on this visible row (-1: closed).
+    rename-row: int,
     combo: string,
     free: string,
     cur: string,
@@ -82,6 +89,8 @@ export struct DialogInfo {
     has-input: bool,
     /// The field holds a password (shown as dots).
     secret: bool,
+    /// The buttons but the last are a vertical list to pick from.
+    choice: bool,
     buttons: [DlgButton],
     danger: bool,
     table-head: [string],
@@ -127,6 +136,7 @@ export struct PlayerInfo {
 /// A line of a small menu: its text around the underlined accelerator letter, whether it opens
 /// a submenu; `items-before` / `seps-before` place it (lines and separators above).
 export struct PopItem {
+    tip: string,
     pre: string,
     accel: string,
     post: string,
@@ -230,6 +240,7 @@ component PopupLevel inherits Rectangle {
                     enabled: !it.sep;
                     changed has-hover => { if (self.has-hover) { root.hover(i); } }
                     clicked => { root.pick(i); }
+                    if it.tip != "": Tooltip { TipBox { text: it.tip; } }
                 }
             }
         }
@@ -314,8 +325,10 @@ component Icon inherits Rectangle {
 
 component Clickable inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
     in property <bool> on;
     in property <length> font-size;
+    in property <string> font-family;
     callback clicked();
     border-radius: 3px;
     border-width: 1px;
@@ -323,8 +336,11 @@ component Clickable inherits Rectangle {
     background: on ? Theme.soft : transparent;
     min-width: t.preferred-width + 14px;
     height: t.preferred-height + 2px;
-    t := Text { text: root.text; color: Theme.text; font-size: root.font-size; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    t := Text { text: root.text; color: Theme.text; font-size: root.font-size; font-family: root.font-family; }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        if root.tip != "": Tooltip { TipBox { text: root.tip; } }
+    }
 }
 
 
@@ -334,6 +350,7 @@ component PanelView inherits Rectangle {
     in property <length> row-h;
     in property <length> font-size;
     in property <length> chrome-font;
+    in property <string> main-family;
     in property <string> list-font;
     in property <int> icon-style;
     in property <color> list-bg;
@@ -362,6 +379,13 @@ component PanelView inherits Rectangle {
         fle.focus();
         fle.select-all();
     }
+    in-out property <string> rename-text;
+    callback rename-key(string, bool, bool, bool, bool) -> bool;
+    callback rename-focused(bool);
+    public function focus-rename() {
+        rle.focus();
+        rle.select-all();
+    }
     /// The pointer left a pressed row with the button down: a drag out starts (row as above).
     callback row-drag(int);
     property <length> press-x;
@@ -384,8 +408,9 @@ component PanelView inherits Rectangle {
             alignment: start;
             for d[i] in root.info.drives: Clickable {
                 text: d.label;
+                tip: d.tip;
                 on: d.on;
-                font-size: root.chrome-font;
+                font-family: root.main-family; font-size: root.chrome-font;
                 clicked => { root.drive-clicked(i); }
             }
         }
@@ -410,21 +435,21 @@ component PanelView inherits Rectangle {
                     x: 6px;
                     text: root.info.combo;
                     color: Theme.text;
-                    font-size: root.chrome-font;
+                    font-family: root.main-family; font-size: root.chrome-font;
                     vertical-alignment: center;
                 }
-                Text { x: parent.width - 14px; text: "⌄"; color: Theme.text; font-size: root.chrome-font; }
+                Text { x: parent.width - 14px; text: "⌄"; color: Theme.text; font-family: root.main-family; font-size: root.chrome-font; }
             }
             Text {
                 text: root.info.free;
                 color: Theme.text;
-                font-size: root.chrome-font;
+                font-family: root.main-family; font-size: root.chrome-font;
                 overflow: elide;
                 horizontal-stretch: 1;
                 vertical-alignment: center;
             }
-            Clickable { text: "/"; font-size: root.chrome-font; clicked => { root.root-dir(); } }
-            Clickable { text: ".."; font-size: root.chrome-font; clicked => { root.up(); } }
+            Clickable { text: "/"; font-family: root.main-family; font-size: root.chrome-font; clicked => { root.root-dir(); } }
+            Clickable { text: ".."; font-family: root.main-family; font-size: root.chrome-font; clicked => { root.up(); } }
         }
         if root.show-head: Rectangle {
             height: cur.preferred-height + 4px;
@@ -459,6 +484,7 @@ component PanelView inherits Rectangle {
                         x: 6px;
                         text: t.label;
                         color: tta.has-hover ? #ffffff : Theme.text;
+                        font-family: root.main-family;
                         font-size: root.font-size * 0.82;
                         font-weight: t.on ? 600 : 400;
                         font-italic: root.info.unsorted;
@@ -469,7 +495,10 @@ component PanelView inherits Rectangle {
                         width: 1px;
                         background: Theme.border;
                     }
-                    tta := TouchArea { clicked => { root.tab-clicked(i); } }
+                    tta := TouchArea {
+                        clicked => { root.tab-clicked(i); }
+                        if t.tip != "": Tooltip { TipBox { text: t.tip; } }
+                    }
                 }
             }
         }
@@ -606,9 +635,46 @@ component PanelView inherits Rectangle {
                     accept
                 }
             }
+            // Where a drop would go (webview: the panel outline and the folder row).
+            if root.info.drop-lit && root.info.drop-row >= 0: Rectangle {
+                y: root.info.drop-row * root.row-h;
+                height: root.row-h;
+                border-width: 2px;
+                border-color: Theme.active;
+            }
+            if root.info.drop-lit && root.info.drop-row < 0: Rectangle {
+                border-width: 2px;
+                border-color: Theme.active;
+            }
+            // F2: the name edited in place over its row (webview renameInline).
+            FocusScope {
+                visible: root.info.rename-row >= 0;
+                y: max(0, root.info.rename-row) * root.row-h;
+                height: root.row-h;
+                capture-key-pressed(e) => {
+                    if (root.rename-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                        return accept;
+                    }
+                    reject
+                }
+                Rectangle {
+                    background: Theme.field;
+                }
+                rle := Field {
+                    width: parent.width;
+                    height: parent.height;
+                    enabled: root.info.rename-row >= 0;
+                    font-size: root.font-size;
+                    font-family: root.list-font;
+                    text <=> root.rename-text;
+                    changed has-focus => { root.rename-focused(self.has-focus); }
+                }
+            }
         }
         if root.show-foot: Rectangle {
             height: st.preferred-height + 6px;
+            // A narrow panel cuts its status line instead of drawing into the other panel.
+            clip: true;
             st := HorizontalLayout {
                 padding-left: 6px;
                 padding-right: 6px;
@@ -666,7 +732,7 @@ component PanelView inherits Rectangle {
             padding-top: 2px;
             padding-bottom: 2px;
             spacing: 6px;
-            Text { text: "Filter:"; color: Theme.text; font-size: root.chrome-font; vertical-alignment: center; }
+            Text { text: "Filter:"; color: Theme.text; font-family: root.main-family; font-size: root.chrome-font; vertical-alignment: center; }
             FocusScope {
                 width: 12 * root.chrome-font;
                 capture-key-pressed(e) => {
@@ -675,16 +741,16 @@ component PanelView inherits Rectangle {
                     }
                     reject
                 }
-                fle := LineEdit {
+                fle := Field {
                     width: parent.width;
                     enabled: root.info.filter-on;
-                    font-size: root.chrome-font;
+                    font-family: root.main-family; font-size: root.chrome-font;
                     text <=> root.filter-text;
                     edited(t) => { root.filter-edited(t); }
                     changed has-focus => { root.filter-focused(self.has-focus); }
                 }
             }
-            Text { text: root.info.filter-count; color: Theme.text; font-size: root.chrome-font; vertical-alignment: center; }
+            Text { text: root.info.filter-count; color: Theme.text; font-family: root.main-family; font-size: root.chrome-font; vertical-alignment: center; }
         }
     }
     // Quick search box (TC Alt+letters), just above the status line.
@@ -712,7 +778,8 @@ export component MainWindow inherits Window {
     preferred-width: 1200px;
     preferred-height: 800px;
     background: Theme.chrome;
-    default-font-size: root.chrome-font;
+    default-font-size: root.dialog-font;
+    default-font-family: root.dialog-family;
     forward-focus: fs;
     in property <[Row]> left-rows;
     in property <[Row]> right-rows;
@@ -722,6 +789,9 @@ export component MainWindow inherits Window {
     in property <length> row-h: 25px;
     in property <length> font-size: 17px;
     in property <length> chrome-font: root.font-size * 0.88;
+    in property <string> main-family;
+    in property <length> dialog-font: root.chrome-font;
+    in property <string> dialog-family;
     in property <string> list-font;
     in property <int> icon-style;
     in property <color> list-bg: #000000;
@@ -794,6 +864,9 @@ export component MainWindow inherits Window {
     callback combo-clicked(int);
     in-out property <string> left-filter-text <=> lp.filter-text;
     in-out property <string> right-filter-text <=> rp.filter-text;
+    in-out property <string> left-rename-text <=> lp.rename-text;
+    in-out property <string> right-rename-text <=> rp.rename-text;
+    callback rename-key(int, string, bool, bool, bool, bool) -> bool;
     callback filter-edited(int, string);
     callback filter-key(int, string, bool, bool, bool, bool) -> bool;
     /// A text field got (true) or lost the focus: 5/6 the left/right filter, 7 the command line.
@@ -811,6 +884,7 @@ export component MainWindow inherits Window {
     callback hot-key(string, bool, bool, bool, bool, bool) -> bool;
     callback hot-select(int);
     callback hot-double(int);
+    callback hot-drop(int, int);
     callback hot-button(string);
     callback hot-cmd-edited(string);
     callback hot-target-edited(string);
@@ -824,6 +898,8 @@ export component MainWindow inherits Window {
     in property <OptInfo> optcfg;
     in-out property <string> opt-term;
     in-out property <string> opt-font-size;
+    in-out property <string> opt-main-size;
+    in-out property <string> opt-dialog-size;
     in property <OptSearch> opt-search;
     in-out property <string> opt-s-gz;
     in-out property <string> opt-s-hours;
@@ -839,6 +915,7 @@ export component MainWindow inherits Window {
     callback types-button(string);
     callback types-select(int);
     callback types-double(int);
+    callback types-drop(int, int);
     callback rule-button(string);
     in property <PackInfo> packcfg;
     in-out property <string> pack-target;
@@ -857,6 +934,7 @@ export component MainWindow inherits Window {
     in property <SrvCfgInfo> srvcfg;
     callback srv-key(string, bool, bool, bool, bool, bool) -> bool;
     callback srv-row(int, bool);
+    callback srv-drop(int, int);
     callback srv-button(string);
     callback srv-layout-done();
     in-out property <length> srv-win-w: 760px;
@@ -963,6 +1041,10 @@ export component MainWindow inherits Window {
             lp.focus-filter();
         } else if (root.focus-target == 6) {
             rp.focus-filter();
+        } else if (root.focus-target == 20) {
+            lp.focus-rename();
+        } else if (root.focus-target == 21) {
+            rp.focus-rename();
         } else if (root.focus-target == 7) {
             cle.focus();
         } else if (root.focus-target == 8) {
@@ -1021,6 +1103,7 @@ export component MainWindow inherits Window {
                     row-h: root.row-h;
                     font-size: root.font-size;
                     chrome-font: root.chrome-font;
+                    main-family: root.main-family;
                     list-font: root.list-font;
                     icon-style: root.icon-style;
                     list-bg: root.list-bg;
@@ -1036,6 +1119,8 @@ export component MainWindow inherits Window {
                     filter-edited(t) => { root.filter-edited(0, t); }
                     filter-key(t, c, a, s, m) => { return root.filter-key(0, t, c, a, s, m); }
                     filter-focused(on) => { root.field-focused(5, on); }
+                    rename-key(t, c, a, s, m) => { return root.rename-key(0, t, c, a, s, m); }
+                    rename-focused(on) => { root.field-focused(20, on); }
                     wheel(d) => { root.wheel(0, d); }
                     tab-clicked(i) => { root.tab-clicked(0, i); fs.focus(); }
                     drive-clicked(i) => { root.drive-clicked(0, i); fs.focus(); }
@@ -1071,6 +1156,7 @@ export component MainWindow inherits Window {
                     row-h: root.row-h;
                     font-size: root.font-size;
                     chrome-font: root.chrome-font;
+                    main-family: root.main-family;
                     list-font: root.list-font;
                     icon-style: root.icon-style;
                     list-bg: root.list-bg;
@@ -1086,6 +1172,8 @@ export component MainWindow inherits Window {
                     filter-edited(t) => { root.filter-edited(1, t); }
                     filter-key(t, c, a, s, m) => { return root.filter-key(1, t, c, a, s, m); }
                     filter-focused(on) => { root.field-focused(6, on); }
+                    rename-key(t, c, a, s, m) => { return root.rename-key(1, t, c, a, s, m); }
+                    rename-focused(on) => { root.field-focused(21, on); }
                     wheel(d) => { root.wheel(1, d); }
                     tab-clicked(i) => { root.tab-clicked(1, i); fs.focus(); }
                     drive-clicked(i) => { root.drive-clicked(1, i); fs.focus(); }
@@ -1104,6 +1192,7 @@ export component MainWindow inherits Window {
                 padding-bottom: 2px;
                 spacing: 6px;
                 Text {
+                    font-family: root.main-family; font-size: root.chrome-font;
                     text: root.prompt;
                     color: Theme.text;
                     vertical-alignment: center;
@@ -1119,7 +1208,8 @@ export component MainWindow inherits Window {
                         }
                         reject
                     }
-                    cle := LineEdit {
+                    cle := Field {
+                        font-family: root.main-family; font-size: root.chrome-font;
                         width: parent.width;
                         height: parent.height;
                         enabled: root.show-cmdline;
@@ -1133,7 +1223,7 @@ export component MainWindow inherits Window {
                 background: root.message-error ? Theme.field : Theme.tip;
                 border-width: root.message-error ? 1px : 0px;
                 border-color: Theme.error;
-                mt := Text { x: 6px; text: root.message; color: root.message-error ? Theme.error : Theme.text; vertical-alignment: center; }
+                mt := Text { font-family: root.main-family; font-size: root.chrome-font; x: 6px; text: root.message; color: root.message-error ? Theme.error : Theme.text; vertical-alignment: center; }
             }
             if root.player.open: Rectangle {
                 height: plt.preferred-height + 4px;
@@ -1165,6 +1255,7 @@ export component MainWindow inherits Window {
                         ppa := TouchArea { clicked => { root.player-pause(); } }
                     }
                     plt := Text {
+                        font-family: root.main-family; font-size: root.chrome-font;
                         text: root.player.text;
                         color: root.player.error ? Theme.error : (root.player.paused ? Theme.border : Theme.text);
                         vertical-alignment: center;
@@ -1172,8 +1263,8 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 0;
                         min-width: 40px;
                     }
-                    Text { text: root.player.clock; color: root.player.paused ? Theme.border : Theme.text; vertical-alignment: center; }
-                    Text { text: root.player.codec; color: Theme.border; vertical-alignment: center; overflow: elide; min-width: 0px; }
+                    Text { text: root.player.clock; font-family: root.main-family; font-size: root.chrome-font; color: root.player.paused ? Theme.border : Theme.text; vertical-alignment: center; }
+                    Text { text: root.player.codec; font-family: root.main-family; font-size: root.chrome-font; color: Theme.border; vertical-alignment: center; overflow: elide; min-width: 0px; }
                     Rectangle {
                         horizontal-stretch: 1;
                         min-width: 80px;
@@ -1219,7 +1310,7 @@ export component MainWindow inherits Window {
                     Rectangle {
                         width: clt.preferred-width + 8px;
                         background: cla.has-hover ? Theme.hover : transparent;
-                        clt := Text { text: "×"; color: Theme.text; vertical-alignment: center; }
+                        clt := Text { font-family: root.main-family; font-size: root.chrome-font; text: "×"; color: Theme.text; vertical-alignment: center; }
                         cla := TouchArea { clicked => { root.player-close(); } }
                     }
                 }
@@ -1233,7 +1324,7 @@ export component MainWindow inherits Window {
                     padding-left: 6px;
                     padding-right: 6px;
                     spacing: 10px;
-                    stt := Text { text: root.strip.text; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                    stt := Text { font-family: root.main-family; font-size: root.chrome-font; text: root.strip.text; color: Theme.text; vertical-alignment: center; overflow: elide; }
                     Rectangle {
                         horizontal-stretch: 1;
                         Rectangle {
@@ -1245,6 +1336,7 @@ export component MainWindow inherits Window {
                 }
                 sta2 := TouchArea { clicked => { root.strip-clicked(); } }
                 if root.strip.queued: Text {
+                    font-family: root.main-family; font-size: root.chrome-font;
                     x: parent.width - 18px;
                     text: "×";
                     color: Theme.text;
@@ -1265,7 +1357,7 @@ export component MainWindow inherits Window {
                     background: fta.pressed ? Theme.hover : (fta.has-hover ? Theme.field : Theme.chrome);
                     border-width: 1px;
                     border-color: Theme.border;
-                    ft := Text { text: f.label; color: Theme.text; }
+                    ft := Text { font-family: root.main-family; font-size: root.chrome-font; text: f.label; color: Theme.text; }
                     fta := TouchArea { clicked => { root.command(f.cmd); fs.focus(); } }
                 }
             }
@@ -1315,7 +1407,7 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
-                DlgBtn { label: "F2 Background"; clicked => { root.progress-background(); } }
+                DlgBtn { label: "F2 Background"; tip: "Go on working; the operation runs on, shown above the function keys (click there to see it again)"; clicked => { root.progress-background(); } }
                 DlgBtn {
                     label: root.progress.cancelling ? "Cancelling…" : "Cancel";
                     focused: true;
@@ -1397,6 +1489,7 @@ export component MainWindow inherits Window {
         key(t, c, a, s, m, l) => { return root.hot-key(t, c, a, s, m, l); }
         select(i) => { root.hot-select(i); }
         double(i) => { root.hot-double(i); }
+        row-drop(a, b) => { root.hot-drop(a, b); }
         button(id) => { root.hot-button(id); }
         cmd-edited(t) => { root.hot-cmd-edited(t); }
         target-edited(t) => { root.hot-target-edited(t); }
@@ -1420,6 +1513,8 @@ export component MainWindow inherits Window {
         font: root.chrome-font;
         term <=> root.opt-term;
         font-size <=> root.opt-font-size;
+        main-size <=> root.opt-main-size;
+        dialog-size <=> root.opt-dialog-size;
         search: root.opt-search;
         s-gz <=> root.opt-s-gz;
         s-hours <=> root.opt-s-hours;
@@ -1435,6 +1530,7 @@ export component MainWindow inherits Window {
         types-button(id) => { root.types-button(id); }
         types-select(i) => { root.types-select(i); }
         types-double(i) => { root.types-double(i); }
+        types-drop(a, b) => { root.types-drop(a, b); }
         rule-button(id) => { root.rule-button(id); }
     }
 
@@ -1457,6 +1553,7 @@ export component MainWindow inherits Window {
         font: root.chrome-font;
         key(t, c, a, s, m, l) => { return root.srv-key(t, c, a, s, m, l); }
         pick(i, d) => { root.srv-row(i, d); }
+        row-drop(a, b) => { root.srv-drop(a, b); }
         button(id) => { root.srv-button(id); }
         win-w <=> root.srv-win-w;
         win-h <=> root.srv-win-h;
@@ -1593,7 +1690,7 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                le := LineEdit {
+                le := Field {
                     input-type: root.dialog.secret ? InputType.password : InputType.text;
                     visible: root.dialog.has-input;
                     height: root.dialog.has-input ? self.preferred-height : 0;
@@ -1602,10 +1699,36 @@ export component MainWindow inherits Window {
                         root.dialog-key("\n", false, false, false, false);
                     }
                 }
+                if root.dialog.choice: Flickable {
+                    height: min(self.content-height, root.height * 0.6);
+                    content-height: cl.preferred-height;
+                    property <int> sel-row: root.dialog.table-top;
+                    property <length> row-h: root.dialog.buttons.length > 1 ? (self.content-height + 4px) / (root.dialog.buttons.length - 1) : 0px;
+                    changed sel-row => {
+                        if (self.sel-row < 0) {
+                        } else if (self.sel-row * self.row-h < -self.content-y) {
+                            self.content-y = -self.sel-row * self.row-h;
+                        } else if ((self.sel-row + 1) * self.row-h - 4px > -self.content-y + self.height) {
+                            self.content-y = self.height - (self.sel-row + 1) * self.row-h + 4px;
+                        }
+                    }
+                    cl := VerticalLayout {
+                        spacing: 4px;
+                        for b[i] in root.dialog.buttons: DlgBtn {
+                            visible: i < root.dialog.buttons.length - 1;
+                            height: i < root.dialog.buttons.length - 1 ? self.preferred-height : 0px;
+                            label: b.label;
+                            focused: b.focused;
+                            clicked => { root.dialog-button(i); }
+                        }
+                    }
+                }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
                     for b[i] in root.dialog.buttons: DlgBtn {
+                        visible: !root.dialog.choice || i == root.dialog.buttons.length - 1;
+                        width: self.visible ? self.preferred-width : 0px;
                         label: b.label;
                         focused: b.focused;
                         clicked => { root.dialog-button(i); }

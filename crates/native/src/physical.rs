@@ -4,15 +4,59 @@
 //! about the key. On macOS an AppKit event monitor sees every key-down before the window does
 //! and records its virtual key code, turned into the DOM `KeyboardEvent.code` name the keymap
 //! uses (the physical position on a US keyboard, whatever the layout). It also tracks the Fn
-//! key, which can act as TC's Alt or Ctrl. Elsewhere nothing is recorded and the text is used.
+//! key, which can act as TC's Alt or Ctrl. Elsewhere (Linux) each window's winit hook records
+//! winit's physical key, whose names are the same DOM codes ([`note_winit`]).
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::keyboard::PhysicalKey;
 use std::cell::Cell;
+use std::sync::OnceLock;
 
 thread_local! {
-    static LAST: Cell<Option<u16>> = const { Cell::new(None) };
+    static LAST: Cell<Option<&'static str>> = const { Cell::new(None) };
     static FN_DOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Every DOM code the keymap knows (the names [`dom_code`] gives).
+fn known_codes() -> &'static [&'static str] {
+    static CODES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    CODES.get_or_init(|| (0..=127).filter_map(dom_code).collect())
+}
+
+/// The DOM code of a winit key code name (`KeyZ`, `F3`, `ArrowLeft`…), when the keymap knows it.
+fn known_code(name: &str) -> Option<&'static str> {
+    known_codes().iter().copied().find(|c| *c == name)
+}
+
+/// Records the physical key of a key press a window is about to deliver (not on macOS, where the
+/// AppKit monitor does it).
+pub fn note_winit(ev: &WindowEvent) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    if let WindowEvent::KeyboardInput { event, .. } = ev {
+        if event.state == ElementState::Pressed {
+            let code = match event.physical_key {
+                PhysicalKey::Code(c) => known_code(&format!("{c:?}")),
+                PhysicalKey::Unidentified(_) => None,
+            };
+            LAST.with(|l| l.set(code));
+        }
+    }
+}
+
+/// Installs a winit hook that only records physical keys (windows without a hook of their own).
+pub fn hook(window: &slint::Window) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor};
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    window.on_winit_window_event(|_, ev| {
+        note_winit(ev);
+        EventResult::Propagate
+    });
 }
 
 /// Virtual key code of the Fn key (`kVK_Function`).
@@ -118,7 +162,7 @@ pub fn dom_code(vk: u16) -> Option<&'static str> {
 
 /// The physical key of the key-down being delivered now (taken: a second read gives None).
 pub fn take_code() -> Option<&'static str> {
-    LAST.with(|l| l.take()).and_then(dom_code)
+    LAST.with(|l| l.take())
 }
 
 /// The Fn key is held.
@@ -146,7 +190,7 @@ pub fn start() {
         // SAFETY: AppKit hands the monitor a valid event for the duration of the call.
         let e = unsafe { ev.as_ref() };
         if e.r#type() == NSEventType::KeyDown {
-            LAST.with(|l| l.set(Some(e.keyCode())));
+            LAST.with(|l| l.set(dom_code(e.keyCode())));
         } else {
             let flag = e.modifierFlags().contains(NSEventModifierFlags::Function);
             if let Some(down) = fn_change(e.keyCode(), flag, fn_held()) {
@@ -179,6 +223,18 @@ mod tests {
         assert_eq!(dom_code(99), Some("F3"));
         assert_eq!(dom_code(36), Some("Enter"));
         assert_eq!(dom_code(52), None);
+    }
+
+    #[test]
+    fn winit_names_are_dom_codes() {
+        use slint::winit_030::winit::keyboard::KeyCode;
+        assert_eq!(known_code(&format!("{:?}", KeyCode::KeyZ)), Some("KeyZ"));
+        assert_eq!(known_code(&format!("{:?}", KeyCode::F3)), Some("F3"));
+        assert_eq!(
+            known_code(&format!("{:?}", KeyCode::ArrowLeft)),
+            Some("ArrowLeft")
+        );
+        assert_eq!(known_code("NoSuchKey"), None);
     }
 
     #[test]

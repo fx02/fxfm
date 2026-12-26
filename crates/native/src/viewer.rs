@@ -50,6 +50,47 @@ pub struct Viewer {
     /// Counts encoding switches (1/2/3): an older answer is dropped.
     load_seq: u64,
     pdf: Option<PdfView>,
+    /// Where the mouse selection started (line, column).
+    sel_anchor: (i32, i32),
+    /// An animated GIF's frames and the timer that shows the next one.
+    anim: Option<Anim>,
+}
+
+/// A GIF playing in the viewer (as the webview's `<img>` played it).
+struct Anim {
+    frames: Vec<(slint::Image, std::time::Duration)>,
+    at: usize,
+    timer: slint::Timer,
+}
+
+/// One decoded GIF frame: RGBA bytes, width, height, delay.
+type RawFrame = (Vec<u8>, u32, u32, std::time::Duration);
+
+/// The frames of all GIF frames together stay under this (else only the first one shows).
+const GIF_MAX_BYTES: usize = 256 << 20;
+
+/// An animated GIF's frames, composed (None: not a GIF, one frame, or too big to keep).
+fn gif_frames(path: &Path) -> Option<Vec<RawFrame>> {
+    use image::AnimationDecoder;
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let decoder = image::codecs::gif::GifDecoder::new(file).ok()?;
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for frame in decoder.into_frames() {
+        let frame = frame.ok()?;
+        let (num, den) = frame.delay().numer_denom_ms();
+        let ms = num.checked_div(den).unwrap_or(0);
+        // Browsers play a delay of 10 ms or less at 100 ms.
+        let delay = std::time::Duration::from_millis(if ms <= 10 { 100 } else { u64::from(ms) });
+        let buf = frame.into_buffer();
+        bytes += buf.len();
+        if bytes > GIF_MAX_BYTES {
+            return None;
+        }
+        let (w, h) = buf.dimensions();
+        out.push((buf.into_raw(), w, h, delay));
+    }
+    (out.len() > 1).then_some(out)
 }
 
 /// Padding around and gap between PDF pages (as in viewer.slint).
@@ -58,6 +99,9 @@ const PDF_PAD: f32 = 12.0;
 /// A PDF in a viewer: a worker thread owns the document and draws the pages asked for.
 struct PdfView {
     tx: std::sync::mpsc::Sender<(usize, u32)>,
+    /// The `(page, width)` requests still wanted: the worker skips the others (a page
+    /// scrolled past before its turn is not drawn).
+    wanted: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(usize, u32)>>>,
     /// Height per unit of width, per page.
     ratios: Vec<f32>,
     model: Rc<VecModel<PdfPage>>,
@@ -178,6 +222,124 @@ fn find_in(
 }
 
 impl Viewer {
+    /// Selects from the anchor to `(row, col)` (a press: nothing yet).
+    fn select_to(&mut self, row: i32, col: i32) {
+        let last = self.lines.len() as i32 - 1;
+        if last < 0 {
+            return;
+        }
+        let a = self.sel_anchor;
+        let b = (row.clamp(0, last), col.max(0));
+        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        if s == e {
+            self.info.sel_r0 = -1;
+        } else {
+            (self.info.sel_r0, self.info.sel_c0) = s;
+            (self.info.sel_r1, self.info.sel_c1) = e;
+        }
+        self.ui.set_info(self.info.clone());
+    }
+
+    fn select_all(&mut self) {
+        let Some(last) = self.lines.last() else {
+            return;
+        };
+        self.info.sel_r0 = 0;
+        self.info.sel_c0 = 0;
+        self.info.sel_r1 = self.lines.len() as i32 - 1;
+        self.info.sel_c1 = last.chars().count() as i32;
+        self.ui.set_info(self.info.clone());
+    }
+
+    /// The selected text (lines joined by newlines); None when nothing is selected.
+    fn selected_text(&self) -> Option<String> {
+        if self.info.sel_r0 < 0 || !self.is_text {
+            return None;
+        }
+        let (r0, r1) = (self.info.sel_r0 as usize, self.info.sel_r1 as usize);
+        let mut out = Vec::new();
+        for (r, line) in self.lines.iter().enumerate().take(r1 + 1).skip(r0) {
+            let chars: Vec<char> = line.chars().collect();
+            let from = (if r == r0 {
+                self.info.sel_c0 as usize
+            } else {
+                0
+            })
+            .min(chars.len());
+            let to = (if r == r1 {
+                self.info.sel_c1 as usize
+            } else {
+                chars.len()
+            })
+            .min(chars.len());
+            out.push(chars[from..to.max(from)].iter().collect::<String>());
+        }
+        Some(out.join("\n"))
+    }
+
+    /// A GIF: decodes the frames off the UI thread, then plays them (the first one shows).
+    fn start_gif(&mut self) {
+        self.anim = None;
+        let is_gif = self
+            .local
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+        if !is_gif {
+            return;
+        }
+        let (id, path, seq) = (self.id, self.local.clone(), self.load_seq);
+        std::thread::spawn(move || {
+            let Some(raw) = gif_frames(&path) else {
+                return;
+            };
+            later(move |app| {
+                let Some(v) = app.viewers.get(id) else {
+                    return;
+                };
+                if v.load_seq != seq || v.info.kind != 1 {
+                    return;
+                }
+                let frames = raw
+                    .into_iter()
+                    .map(|(px, w, h, d)| {
+                        let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                            &px, w, h,
+                        );
+                        (slint::Image::from_rgba8(buf), d)
+                    })
+                    .collect();
+                v.anim = Some(Anim {
+                    frames,
+                    at: 0,
+                    timer: slint::Timer::default(),
+                });
+                v.gif_next(id);
+            });
+        });
+    }
+
+    /// Shows the current frame and schedules the next one.
+    fn gif_next(&mut self, id: u64) {
+        // Shown as text or hex now: the animation stops.
+        if self.info.kind != 1 {
+            self.anim = None;
+            return;
+        }
+        let Some(a) = self.anim.as_mut() else {
+            return;
+        };
+        let (img, delay) = a.frames[a.at].clone();
+        a.at = (a.at + 1) % a.frames.len();
+        self.ui.set_picture(img);
+        a.timer.start(slint::TimerMode::SingleShot, delay, move || {
+            crate::app::with(|app| {
+                if let Some(v) = app.viewers.get(id) {
+                    v.gif_next(id);
+                }
+            });
+        });
+    }
+
     fn set_status(&mut self, s: String) {
         self.info.status = s.into();
         self.ui.set_info(self.info.clone());
@@ -200,6 +362,7 @@ impl Viewer {
             .set_lines(ModelRc::from(Rc::new(VecModel::from(model))));
         self.info.kind = 0;
         self.info.hl_row = -1;
+        self.info.sel_r0 = -1;
         self.ui.set_vy(0.0);
         self.ui.set_vx(0.0);
     }
@@ -260,6 +423,7 @@ impl Viewer {
                         self.ui.set_picture(img);
                         self.info.kind = 1;
                         self.set_status(image_status(&info, None));
+                        self.start_gif();
                     }
                     Err(_) => {
                         self.info.kind = 3;
@@ -318,8 +482,12 @@ impl Viewer {
     /// Opens the PDF on a worker thread of its own (AppKit's PDF objects stay on one thread).
     fn open_pdf(&mut self) {
         let (tx, rx) = std::sync::mpsc::channel::<(usize, u32)>();
+        let wanted: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(usize, u32)>>> =
+            Default::default();
+        let still = wanted.clone();
         self.pdf = Some(PdfView {
             tx,
+            wanted,
             ratios: Vec::new(),
             model: Rc::new(VecModel::default()),
             asked: Vec::new(),
@@ -354,7 +522,7 @@ impl Viewer {
                     v.pdf_opened(ratios);
                 }
             });
-            // The newest request first: a page scrolled past while waiting is not drawn.
+            // The newest request first; one no longer wanted (scrolled past) is skipped.
             let mut queue: Vec<(usize, u32)> = Vec::new();
             loop {
                 if queue.is_empty() {
@@ -363,13 +531,27 @@ impl Viewer {
                         Err(_) => return,
                     }
                 }
-                while let Ok(r) = rx.try_recv() {
-                    queue.retain(|q| q.0 != r.0);
-                    queue.push(r);
+                loop {
+                    match rx.try_recv() {
+                        Ok(r) => {
+                            queue.retain(|q| q.0 != r.0);
+                            queue.push(r);
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        // The viewer closed.
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                    }
                 }
                 let Some((page, width)) = queue.pop() else {
                     continue;
                 };
+                let current = still
+                    .lock()
+                    .map(|w| w.contains(&(page, width)))
+                    .unwrap_or(false);
+                if !current {
+                    continue;
+                }
                 let drawn = doc.render(page, width);
                 later(move |app| {
                     if let Some(v) = app.viewers.get(id) {
@@ -429,6 +611,9 @@ impl Viewer {
         let want = seen.start.saturating_sub(1)..(seen.end + 1).min(n);
         for i in 0..n {
             if !want.contains(&i) && pdf.asked[i] != 0 {
+                if let Ok(mut w) = pdf.wanted.lock() {
+                    w.remove(&(i, pdf.asked[i]));
+                }
                 pdf.asked[i] = 0;
                 pdf.model.set_row_data(
                     i,
@@ -447,6 +632,12 @@ impl Viewer {
         let mut ask: Vec<usize> = order.filter(|i| pdf.asked[*i] != px).collect();
         ask.reverse();
         for i in ask {
+            if let Ok(mut w) = pdf.wanted.lock() {
+                if pdf.asked[i] != 0 {
+                    w.remove(&(i, pdf.asked[i]));
+                }
+                w.insert((i, px));
+            }
             pdf.asked[i] = px;
             let _ = pdf.tx.send((i, px));
         }
@@ -596,6 +787,7 @@ impl App {
             Ok(ui) => ui,
             Err(e) => return self.show_error(format!("Cannot view: {e}")),
         };
+        crate::physical::hook(ui.window());
         let copy = api::needs_copy(&path);
         let title = if copy {
             path.clone()
@@ -613,7 +805,10 @@ impl App {
         let id = self.viewers.seq;
         ui.set_caption(title.into());
         ui.set_mono_font(MONO_FONT.into());
-        ui.set_chrome_font(self.settings.font_size.clamp(8, 40) as f32 * 0.88);
+        ui.set_chrome_font(self.settings.dialog_font_px());
+        ui.set_dialog_family(
+            crate::fontcheck::family_or_system(&self.settings.dialog_font_family).into(),
+        );
         ui.on_key(move |t, c, a, s, m| {
             let m = SlintMods {
                 control: c,
@@ -622,6 +817,21 @@ impl App {
                 meta: m,
             };
             with(|app| app.viewer_key(id, &t, m)).unwrap_or(false)
+        });
+        ui.on_sel_press(move |row, col| {
+            with(|app| {
+                if let Some(v) = app.viewers.get(id) {
+                    v.sel_anchor = (row, col);
+                    v.select_to(row, col);
+                }
+            });
+        });
+        ui.on_sel_move(move |row, col| {
+            with(|app| {
+                if let Some(v) = app.viewers.get(id) {
+                    v.select_to(row, col);
+                }
+            });
         });
         ui.on_find_key(move |t, c, a, s, m| {
             let m = SlintMods {
@@ -664,6 +874,10 @@ impl App {
                 hl_col: 0,
                 hl_len: 0,
                 max_chars: 0,
+                sel_r0: -1,
+                sel_c0: 0,
+                sel_r1: -1,
+                sel_c1: 0,
             },
             is_text: false,
             status_before_find: String::new(),
@@ -671,6 +885,8 @@ impl App {
             body_seq: 0,
             load_seq: 0,
             pdf: None,
+            sel_anchor: (0, 0),
+            anim: None,
         };
         v.ui.set_info(v.info.clone());
         if let Err(e) = v.ui.show() {
@@ -703,7 +919,11 @@ impl App {
     }
 
     pub(crate) fn viewer_key(&mut self, id: u64, text: &str, m: SlintMods) -> bool {
-        let Some(combo) = self.viewer_combo(text, m) else {
+        let combo = self.viewer_combo(text, m);
+        if std::env::var_os("FXFM_KEYLOG").is_some() {
+            eprintln!("fxfm-native: viewer key {text:?} {m:?} -> {combo:?}");
+        }
+        let Some(combo) = combo else {
             return false;
         };
         if matches!(combo.as_str(), "Escape" | "F3" | "Ctrl+W") {
@@ -713,6 +933,27 @@ impl App {
         let Some(v) = self.viewers.get(id) else {
             return false;
         };
+        if v.is_text && matches!(combo.as_str(), "Ctrl+A" | "Cmd+A") {
+            v.select_all();
+            return true;
+        }
+        if matches!(combo.as_str(), "Ctrl+C" | "Cmd+C") {
+            if std::env::var_os("FXFM_KEYLOG").is_some() {
+                let i = &v.info;
+                eprintln!(
+                    "fxfm-native: viewer selection {},{} - {},{} of {} lines",
+                    i.sel_r0,
+                    i.sel_c0,
+                    i.sel_r1,
+                    i.sel_c1,
+                    v.lines.len()
+                );
+            }
+            if let Some(text) = v.selected_text() {
+                fxfm_backend::clipboard::clipboard_write(&self.state.host, text, &[]);
+            }
+            return true;
+        }
         if combo == "Ctrl+F" {
             if v.is_text {
                 v.open_find();

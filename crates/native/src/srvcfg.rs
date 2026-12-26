@@ -4,8 +4,7 @@
 //! Keys: Up/Down/Home/End move, Left/Right close/open a group (or go to its parent / first
 //! child), Alt+Up/Down move the entry, Alt+Left/Right take it out of its group / put it into the
 //! group above, Delete deletes it, Enter connects (or opens a group), Escape closes.
-//!
-//! Not yet: reordering by dragging a row with the mouse; the window cannot be resized.
+//! A row dragged with the mouse onto another takes its place, or goes into it when it is a group.
 
 use crate::app::App;
 use crate::connect::ConnectOpts;
@@ -15,7 +14,8 @@ use crate::{SrvCfgInfo, SrvRow};
 use fxfm_backend::remote::{self, ConnectRequest};
 use fxfm_core::servers::{Protocol, ServerEntry, ServerList, ServerNode};
 use fxfm_ui_model::hotlist::{
-    groups_too_deep, indent_node, move_node, outdent_node, parent_list_mut, GROUP_LEVELS,
+    groups_too_deep, indent_node, move_node, outdent_node, parent_list_mut, relocate_node,
+    GROUP_LEVELS,
 };
 use fxfm_ui_model::keys::{combo_from_event, combo_label};
 use fxfm_ui_model::serverlist::{duplicate_name, folder_key, server_names, tree_rows};
@@ -541,6 +541,18 @@ impl App {
         );
     }
 
+    /// Row `from` dragged onto row `to` (the webview's `relocateNode`).
+    pub fn srv_drop(&mut self, from: usize, to: usize) {
+        let Some(s) = &self.srvcfg else {
+            return;
+        };
+        let rows = self.srv_visible(&s.work);
+        let (Some(a), Some(b)) = (rows.get(from).cloned(), rows.get(to).cloned()) else {
+            return;
+        };
+        self.srv_commit(move |next| relocate_node(&mut next.nodes, &a, &b).map(Some));
+    }
+
     fn srv_shift(&mut self, delta: isize) {
         let Some(sel) = self.srvcfg.as_ref().and_then(|s| s.sel.clone()) else {
             return;
@@ -614,7 +626,9 @@ impl App {
             (_, Some("Home")) if on_list => self.srv_move_sel(isize::MIN / 2),
             (_, Some("End")) if on_list => self.srv_move_sel(isize::MAX / 2),
             (_, Some("Delete")) if on_list => self.srv_delete(),
-            (Some("Enter"), Some("Enter")) if on_list => self.srv_connect(),
+            // Enter runs the default button (Connect) wherever the focus is; Space presses
+            // a focused button.
+            (Some("Enter"), Some("Enter")) => self.srv_connect(),
             _ => return false,
         }
         true

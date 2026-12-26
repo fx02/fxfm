@@ -92,7 +92,7 @@ impl fmt::Debug for PackOptions {
 pub const PASSWORD_ZIP_ONLY: &str = "Only ZIP archives can have a password";
 /// Refusal for a .gz of anything but one file.
 pub const GZ_ONE_FILE: &str =
-    "A .gz file holds exactly one file; choose ZIP, TAR, TAR.GZ, TAR.BZ2, TAR.XZ or 7Z for more";
+    "A .gz, .bz2, .xz or .zst file holds exactly one file; choose ZIP, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST or 7Z for more";
 
 /// Packs `sources` into `target` in the format its name says (zip, tar, tar.gz/tgz, gz, 7z),
 /// or adds them to the existing archive `target` with `opts.add`. Entry names are the
@@ -109,8 +109,13 @@ pub fn pack(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let kind = ArchiveKind::from_name(&name).ok_or_else(|| {
-        OpError::Io(format!("{name}: unknown archive type (use .zip, .tar, .tgz, .tar.gz, .tar.bz2, .tar.xz, .gz or .7z)"))
+        OpError::Io(format!("{name}: unknown archive type (use .zip, .tar, .tgz, .tar.gz, .tar.bz2, .tar.xz, .tar.zst, .gz, .bz2, .xz, .zst or .7z)"))
     })?;
+    let kind = if opts.add && target.is_file() {
+        super::checked_kind(target, kind)
+    } else {
+        kind
+    };
     if kind == ArchiveKind::Iso {
         return Err(OpError::Io(super::write::ISO_READ_ONLY.into()));
     }
@@ -121,7 +126,7 @@ pub fn pack(
                 "Adding to an archive cannot encrypt; leave the password empty".into(),
             ));
         }
-        if kind == ArchiveKind::Gz {
+        if kind.is_single() {
             return Err(OpError::Io(GZ_ONE_FILE.into()));
         }
         check_not_into_itself(sources, target)?;
@@ -142,8 +147,8 @@ pub fn pack(
     check_not_into_itself(sources, target)?;
     check_target(target, opts.overwrite)?;
     let part = create_part(target)?;
-    let made = if kind == ArchiveKind::Gz {
-        gzip_one(sources, &part.path, obs)
+    let made = if kind.is_single() {
+        compress_one(kind, sources, &part.path, obs)
     } else {
         write_empty(&part.path, kind).and_then(|()| add_to(sources, base, &part.path, kind, obs))
     };
@@ -188,19 +193,26 @@ fn write_empty(path: &Path, kind: ArchiveKind) -> Result<(), OpError> {
         .open(path)
         .map_err(|e| fail(path, e))?;
     let done = match kind {
-        k @ (ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz) => {
-            super::TarSink::new(k, f)
-                .and_then(|sink| tar::Builder::new(sink).into_inner())
-                .and_then(|sink| sink.finish())
-                .map(drop)
-        }
+        k @ (ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarBz2
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZst) => super::TarSink::new(k, f)
+            .and_then(|sink| tar::Builder::new(sink).into_inner())
+            .and_then(|sink| sink.finish())
+            .map(drop),
         ArchiveKind::SevenZ => {
             drop(f);
             sevenz_rust2::ArchiveWriter::create(path)
                 .map_err(|e| io::Error::other(e.to_string()))
                 .and_then(|w| w.finish().map(drop))
         }
-        ArchiveKind::Zip | ArchiveKind::Gz | ArchiveKind::Iso => Ok(()),
+        ArchiveKind::Zip
+        | ArchiveKind::Gz
+        | ArchiveKind::Bz2
+        | ArchiveKind::Xz
+        | ArchiveKind::Zst
+        | ArchiveKind::Iso => Ok(()),
     };
     done.map_err(|e| fail(path, e))
 }
@@ -236,7 +248,13 @@ fn add_to(
 }
 
 /// Gzips the one file in `sources` into `part` (the gzip header keeps its name and time).
-fn gzip_one(sources: &[PathBuf], part: &Path, obs: &dyn OpObserver) -> Result<OpSummary, OpError> {
+/// Compresses the one file in `sources` into `part` as a gz, bz2, xz or zst file.
+fn compress_one(
+    kind: ArchiveKind,
+    sources: &[PathBuf],
+    part: &Path,
+    obs: &dyn OpObserver,
+) -> Result<OpSummary, OpError> {
     let [src] = sources else {
         return Err(OpError::Io(GZ_ONE_FILE.into()));
     };
@@ -254,10 +272,17 @@ fn gzip_one(sources: &[PathBuf], part: &Path, obs: &dyn OpObserver) -> Result<Op
         .file_name()
         .map(|n| n.as_encoded_bytes().to_vec())
         .unwrap_or_default();
-    let mut enc = flate2::GzBuilder::new()
-        .filename(name)
-        .mtime(u32::try_from(md.mtime()).unwrap_or(0))
-        .write(BufWriter::new(out), flate2::Compression::default());
+    let mut enc = if kind == ArchiveKind::Gz {
+        // gzip keeps the name and the time; the others keep neither.
+        super::TarSink::Gz(
+            flate2::GzBuilder::new()
+                .filename(name)
+                .mtime(u32::try_from(md.mtime()).unwrap_or(0))
+                .write(BufWriter::new(out), flate2::Compression::default()),
+        )
+    } else {
+        super::TarSink::new(kind, BufWriter::new(out)).map_err(|e| fail(part, e))?
+    };
     let mut progress = Progress {
         total_files: 1,
         total_bytes: md.len(),
@@ -1309,6 +1334,7 @@ mod tests {
             ("out.tar.gz", ArchiveKind::TarGz),
             ("out.tar.bz2", ArchiveKind::TarBz2),
             ("out.tar.xz", ArchiveKind::TarXz),
+            ("out.tar.zst", ArchiveKind::TarZst),
             ("out.7z", ArchiveKind::SevenZ),
         ] {
             let (t, base, sources) = tree();
@@ -1365,6 +1391,40 @@ mod tests {
         );
         assert!(matches!(two, Err(OpError::Io(m)) if m == GZ_ONE_FILE));
         assert!(!t.path().join("two.gz").exists());
+    }
+
+    #[test]
+    fn bz2_xz_zst_pack_one_file() {
+        for (file, kind) in [
+            ("a.txt.bz2", ArchiveKind::Bz2),
+            ("a.txt.xz", ArchiveKind::Xz),
+            ("a.txt.zst", ArchiveKind::Zst),
+        ] {
+            let (t, base, _) = tree();
+            let target = t.path().join(file);
+            pack(
+                &[base.join("a.txt")],
+                &base,
+                &target,
+                &plain(),
+                &obs(ErrorAnswer::Cancel),
+            )
+            .unwrap();
+            let mut body = String::new();
+            crate::archive::tar_decoder(kind, File::open(&target).unwrap())
+                .read_to_string(&mut body)
+                .unwrap();
+            assert_eq!(body, "alpha", "{file}");
+            assert_eq!(names_in(&target, kind), ["a.txt"], "{file}");
+            let two = pack(
+                &[base.join("a.txt"), base.join(".hidden")],
+                &base,
+                &t.path().join(format!("two-{file}")),
+                &plain(),
+                &obs(ErrorAnswer::Cancel),
+            );
+            assert!(matches!(two, Err(OpError::Io(_))), "{file}");
+        }
     }
 
     #[test]
@@ -1436,5 +1496,35 @@ mod tests {
             &obs(ErrorAnswer::Cancel),
         );
         assert!(matches!(r, Err(OpError::Io(m)) if m.contains("no such archive")));
+    }
+
+    #[test]
+    fn adds_to_a_misnamed_archive_in_its_real_format() {
+        let (t, base, _) = tree();
+        let tgz = t.path().join("real.tgz");
+        pack(
+            &[base.join("a.txt")],
+            &base,
+            &tgz,
+            &plain(),
+            &obs(ErrorAnswer::Cancel),
+        )
+        .unwrap();
+        let target = t.path().join("backup.tar");
+        std::fs::rename(&tgz, &target).unwrap();
+        let add = PackOptions {
+            add: true,
+            ..plain()
+        };
+        pack(
+            &[base.join("sub")],
+            &base,
+            &target,
+            &add,
+            &obs(ErrorAnswer::Cancel),
+        )
+        .unwrap();
+        let names = names_in(&target, ArchiveKind::TarGz);
+        assert!(names.iter().any(|x| x == "a.txt") && names.iter().any(|x| x == "sub/b.txt"));
     }
 }

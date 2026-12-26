@@ -64,9 +64,28 @@ impl App {
                 })
                 .unwrap_or(0)
         };
-        let mut lines: Vec<Line> = drives.iter().map(|v| Line::item(v.name.clone())).collect();
-        lines.push(Line::item("Network".to_string()));
-        lines.extend(servers.iter().map(|s| Line::item(s.name.clone())));
+        // The webview's tips: what picking a share or server does, and Delete on a share.
+        let mut lines: Vec<Line> = drives
+            .iter()
+            .map(|v| {
+                let l = Line::item(v.name.clone());
+                match v.mounted {
+                    _ if v.smb.is_none() => l,
+                    Some(true) => l.tip(format!("{} (Delete: disconnect)", v.path)),
+                    _ => l.tip("Not mounted: picking it mounts the share"),
+                }
+            })
+            .collect();
+        lines.push(
+            Line::item("Network".to_string()).tip("Computers sharing files on the local network"),
+        );
+        lines.extend(servers.iter().map(|s| {
+            Line::item(s.name.clone()).tip(if s.connected {
+                "Connected"
+            } else {
+                "Not connected: picking it connects"
+            })
+        }));
         self.popup(at, lines, sel, move |app, path| {
             let k = path[0];
             app.set_active(i);

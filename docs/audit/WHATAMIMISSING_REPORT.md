@@ -1,55 +1,53 @@
-# What am I missing — report (2026-11-27)
+# What am I missing — report (2026-12-25)
 
-Target: fxfm local `main` at `34daf38` (0.1.22 + Find files sorting), with uncommitted content-search
-backend work in the tree; public copy fx02/fxfm at `85630b0` (0.1.22). Assumed use: one user
-on one Mac, large folders, servers and shares. Evidence routes are in WHATAMIMISSING_NOTES.md.
-Previous report: 2026-11-26 (7 gaps), reconciled below.
+Target: fxfm local `rust-only` at `ae733c1` (0.1.41), the native Slint build that is to replace the
+Tauri build. Evidence routes are in WHATAMIMISSING_NOTES.md. Previous report: 2026-11-27 (Tauri
+build, 9 gaps), reconciled below.
 
 ## Gaps
 
 | # | Gap | Why it matters | Impact | Effort | Confidence | Fix via |
 |---|---|---|---|---|---|---|
-| 1 | **The download is three versions of features behind the front page** (known, narrowed — was gap 2). The public repo is now 0.1.22, but the latest GitHub release is still v0.1.6 (`gh release list`). Source: README "Download: Builds are on the Releases page" next to features that came after 0.1.6 (server groups, Copy network path, Undo, Synchronize filters, permanent delete on shares). | Someone who reads the README and downloads gets 0.1.6: none of those features, and none of the 0.1.14–0.1.18 security and data-loss fixes. | high | trivial | high | release (owner says "napravi release") |
-| 2 | **Reordering by keyboard uses keys macOS takes** (new). Connect to server, Directory hotlist and Define colors by file type move a row with Ctrl+↑/↓ only (`ui/servers.js:1681`, `ui/hotlist.js:493`, `ui/colors.js:353`). fxfm's own conflict table says macOS uses ⌃↑ for Mission Control (`ui/lib.mjs:1386`), and MANUAL Notes says Control+arrows are intercepted. Absent: any other reorder key in those three dialogs. Source: MANUAL tells the user to use Ctrl+↑/↓ there. | With the default keys (Ctrl = Control) and macOS defaults, the keyboard reorder does nothing or opens Mission Control. Only dragging works. | medium | small | moderate (depends on the Mac's shortcut settings; the owner's Mac has no override for them) | polish (also accept Alt+↑/↓, as Connect already uses Alt+←/→) |
-| 3 | **Core warnings go nowhere** (known — 2026-11-26 gap 1, still open). There are 28 `log::warn!`/`error!` calls in `crates/core/src`. No logger is installed (absent: `set_logger`/logger crates in `src-tauri/src` and both manifests). | When a move keeps a source or a Trash or attribute step fails, nothing records why. | medium | small | high | polish |
-| 4 | **Content search is half done** (new, lifecycle drift; ROADMAP Next). `search/content.rs` with tests and the backend's `walk_content` are uncommitted. Find files has no "Containing text" field yet. Source: ROADMAP Next "Content search in Find files", critique H5. | The work exists but cannot be used. Uncommitted changes are easy to lose or mix into an unrelated build. | medium | small | high | evolve (in progress) |
-| 5 | **No automated tests for the UI flows** (known — 2026-11-26 gap 3). There is still only `ui/lib.test.mjs` and no runner for `panel.js`, `dialogs.js`, `servers.js`, `search.js` or `syncwin.js`. | Today's two UI bugs were found by eye, not by a test: the server tree took the sync grid, and the Connect dialog hid its buttons. | medium | large | high | prove |
-| 6 | **Screen-reader labels** (known — ROADMAP, critique N2). There are 5 aria/role attributes in all of `ui/`. | VoiceOver users cannot use the panels. | medium | medium | moderate | polish |
-| 7 | **Checks only possible on real servers**: SMB domain, Kerberos and Shares, and the Keychain (known — ROADMAP). | These paths are unverified on real networks. | medium | small | moderate | prove (manual) |
-| 8 | **Test runs share the installed app's WebKit storage** (new). A temp HOME isolates fxfm's settings but not `~/Library/WebKit/hr.pvt.fxfm`, which holds the Find files, Synchronize and Connect layouts (absent: a `data_directory` for the webview in `src-tauri/src` and `tauri.conf.json`). Observed: a smoke test opened the Connect dialog at the owner's saved 602×424. Source: the project's test rule (read-only towards the real system) and its temp-HOME smoke tests. | Smoke tests can change the owner's saved window layouts and inherit them, so a test does not show the default state. | nice | small | high | ops (or polish: a data-dir webview store) |
-| 9 | **In-app help covers keys only** (known — critique N3). | Sync modes, quick filter, branch view, Undo and groups are explained only in docs/MANUAL.md. | nice | small | high | evolve |
+| 1 | **Docs still describe the webview build** (new). MANUAL names WebKitGTK 4.1 as a Linux requirement (MANUAL.md:32), lists WebKit processes under Help → Statistics (:289) and describes the PDF iframe (:295); DEVELOPMENT calls the native shell "not released" (:16). The native packages carry none of that. | Once the native build is published, the install and help text are wrong for every reader. | high | small | high | polish |
+| 2 | **Native build not switched in** (new, promised). Spec phase 10: "switch releases to the native build, remove `ui/` and Tauri". The latest GitHub release is v0.1.37 (Tauri); `src-tauri/` and `ui/` are still built. Absorbs the 2026-11-27 gap 1 (release lag). | Users get a build three weeks behind; two shells must be kept in step (today's archive change had to be mirrored into `ui/lib.mjs`). | high | medium | high | release (owner decides when) |
+| 3 | **23 commits since the last independent review** (new, lifecycle drift). After `5005b82`: parity features, Linux packaging with a GTK pump, a new C dependency (`zstd`), archive kind taken from content. | The project requires a review before a push or release; none of these were read by a second reviewer. | high | small | high | prove (independent review) |
+| 4 | **Linux native build unverified on a real desktop** (known — ROADMAP "Linux", narrowed). amd64 never ran (Rosetta stops the container); the packages predate the `zstd-sys` C dependency. | A broken amd64 package or a failing cross build would surface only after publishing. | medium | small | high | prove (rebuild, run on a real amd64 PC) |
+| 5 | **Linux: no drag-out to other apps** (new). MANUAL.md:272 promises it with no exception; `crates/native/src/dnd.rs:9-11` says macOS only. The webview build had it. | Parity loss on Linux, and the manual over-promises. | medium | medium | high | evolve (or document the limit, see gap 1) |
+| 6 | **Two SFTP tests flaky under load** (new). `sftp_file_ops_roundtrip`, `stalled_server_times_out` failed in 2 of 3 runs on 2026-12-23, passed today. | A red run before a release, or a real timing bug hidden as flakiness. | medium | small | moderate | polish |
+| 7 | **No screen-reader surface** (known — ROADMAP Next, critique G1). Zero `accessible-*` in the native UI. | VoiceOver/Orca users cannot use fxfm. | medium | large | high | evolve |
+| 8 | **Linux: PDF in F3 shows only a Quick Look button** (new). MANUAL.md:295; `pdf.rs` is macOS-only. The webview build rendered PDFs on Linux. | Parity loss on Linux; "Quick Look" means nothing there. | medium | medium | moderate | evolve |
+| 9 | **Checks only possible on real servers** (known — ROADMAP): SMB domain, Kerberos, Shares, Keychain, promise drops. | Unverified paths on real networks. | medium | small | moderate | prove (manual) |
+| 10 | **RAR and UDF ISO cannot be read** (known — ROADMAP). RAR waits for the owner's choice of library or external tool. | Common archives (RAR, Windows install ISOs) open with another app only. | medium | medium | high | decide (RAR), evolve (UDF) |
+| 11 | **App-level UI flows have no automated tests** (known — 2026-11-27 gap 5, narrowed). 268 UI-model and 31 native tests exist; `app.rs` dispatch and dialogs are checked only by hand-run screen tests. | Regressions in key handling or dialogs are found by eye. | nice | large | high | prove |
+| 12 | **In-app help covers keys only** (known — 2026-11-27 gap 9). | Sync, Branch view, Undo, archives are explained only in MANUAL. | nice | small | high | evolve |
 
 ## Dimension results
 
-| Dimension | Result |
-|---|---|
-| Product / feature | gap 4 (and ROADMAP Next: tabs, operation queue, thumbnails, known, by owner priority) |
-| User journey | gap 2 (new), gap 9 (known); first run, network delete question and the Connect window were checked, nothing more found |
-| Robustness | gap 5 (known); content search skips FIFOs and devices, cloud-only placeholders and symlinks (checked in `find.rs`) |
-| Security / privacy | none found. Publish scans of today's pushes were clean, and an independent critic found no leak. Keychain is still unverified (gap 7). |
-| Ops / deploy | gap 1 (known, narrowed), gap 3 (known), gap 8 (new) |
-| Docs / content | none found. The README and MANUAL split is done, every README claim was checked against MANUAL by the critic, and the key-table test reads MANUAL. |
-| Accessibility / performance | gap 6 (known). Performance: content search reads files one after another on one thread, which is acceptable for a folder search and not measured on big trees. |
-| Promised-but-undone | gap 4, gap 7 |
-| Lifecycle drift | gap 4. The 0.1.22 rebuild with Find files sorting is in the build and not yet smoke-tested. The README feature list has no line for content search or sorting yet (add them when they ship). |
+- Product / feature: gaps 5, 8, 10.
+- User journey: gap 12; first run and error strips were checked in the 2026-12-18 critique fixes.
+- Robustness: gaps 6, 11.
+- Security / privacy: none found (see notes).
+- Ops / deploy: gaps 2, 4.
+- Docs / content: gap 1.
+- Accessibility / performance: gap 7; performance none found (native idle 103-135 MB).
+- Promised-but-undone: gap 2 (spec phase 10); 9 (ROADMAP checks).
+- Lifecycle drift: gap 3.
 
-## Closed since 2026-11-26
+## Closed or changed since 2026-11-27
 
-- Gap 2 (reorder keys): Alt+↑/↓ moves rows in Connect to server, Directory hotlist and colors by file type (0.1.23).
-- Gap 3 (core warnings): `fxfm_core::logging` writes `~/Library/Logs/fxfm/fxfm.log` (0.1.23).
-- Gap 4 (content search): shipped in 0.1.22.
-
-- The public repo lagging the local one (0.1.12 against 0.1.18): fx02/fxfm is at 0.1.22 since today. Only the release part remains (gap 1).
+- Gap 4 (content search): shipped, also in the native Find files.
+- Gap 8 (tests share the WebKit storage): not applicable to the native build (no webview).
+- Gap 1 (release lag): folded into gap 2.
+- Gaps 5, 6, 7, 9: still open, carried as 11, 7, 9, 12.
 
 ## By design (not gaps)
 
-- Content search only in *Current folder* (reading every indexed file would take hours), and UTF-8 text only (no UTF-16).
-- Undo keeps only the last local operation; network-share deletes are permanent and say so.
-- English-only UI; not notarized (owner decision).
+- Listing a single `.bz2/.xz/.zst` decompresses it once to learn the size.
+- Not notarized; English-only UI (owner decisions).
 
 ## Totals
 
-Unique gaps: 9.
-- By impact: high 1, medium 6, nice 2.
-- New 3 (2, 4, 8); known 6 (1 narrowed).
-- Primary dimension: ops 3, journey 2, product 1, robustness 1, accessibility 1, promised 1.
+Unique gaps: 12.
+- By impact: high 3, medium 7, nice 2.
+- New 6 (1, 2, 3, 5, 6, 8); known 6.
+- Primary dimension: product 3, ops 2, robustness 2, docs 1, accessibility 1, promised 1, lifecycle 1, journey 1.

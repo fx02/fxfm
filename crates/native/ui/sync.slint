@@ -3,7 +3,7 @@
 // the copies and Trash moves in the main window after a confirmation.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, DlgBtn, Check, Combo } from "common.slint";
+import { Theme, DlgBtn, Check, Combo, TipBox } from "common.slint";
 
 /// `act`: 0 →, 1 ←, 2 →✕, 3 ✕←, 4 none. `equal`: the row is equal. `bad`: shown in the
 /// error color (type mismatch, name clash, a difference that is not copied).
@@ -73,7 +73,9 @@ export component SyncWindow inherits Window {
     title: "Synchronize dirs";
     background: Theme.chrome;
     in property <length> chrome-font: 13px;
+    in property <string> dialog-family;
     default-font-size: root.chrome-font;
+    default-font-family: root.dialog-family;
     in property <[SyncRow]> rows;
     in property <SyncInfo> info;
     in property <[string]> modes;
@@ -213,6 +215,18 @@ export component SyncWindow inherits Window {
                                             } else {
                                                 root.click(k, e.modifiers.control || e.modifiers.meta, e.modifiers.shift);
                                             }
+                                        }
+                                    }
+                                    // The webview's tips: the action on the arrow, the path elsewhere.
+                                    property <bool> on-sym: self.mouse-x >= root.x3 && self.mouse-x < root.x3 + root.sym-w;
+                                    if self.has-hover: Tooltip {
+                                        TipBox {
+                                            text: !ta.on-sym ? r.tip
+                                                : r.act == 0 ? "Copy to the right"
+                                                : r.act == 1 ? "Copy to the left"
+                                                : r.act == 2 ? "Move the right item to the Trash"
+                                                : r.act == 3 ? "Move the left item to the Trash"
+                                                : "Not copied";
                                         }
                                     }
                                 }

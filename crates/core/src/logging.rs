@@ -119,6 +119,13 @@ pub fn init(dir: &Path) {
     if log::set_logger(logger).is_ok() {
         log::set_max_level(LevelFilter::Info);
         log::info!(target: "fxfm", "fxfm {} started", env!("CARGO_PKG_VERSION"));
+        // A release build aborts on a panic and a Finder start has no stderr: keep the message.
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log::error!(target: "fxfm", "crash: {info}");
+            log::logger().flush();
+            previous(info);
+        }));
     }
 }
 

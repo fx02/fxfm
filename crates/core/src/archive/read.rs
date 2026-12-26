@@ -25,11 +25,16 @@ pub(crate) fn io_err(e: &io::Error, path: &Path) -> ArchiveError {
 pub fn read_index(path: &Path, kind: ArchiveKind) -> Result<ArchiveIndex, ArchiveError> {
     let raw = match kind {
         ArchiveKind::Zip => read_zip(path)?,
-        k @ (ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz) => {
+        k @ (ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarBz2
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZst) => {
             let f = File::open(path).map_err(|e| io_err(&e, path))?;
             read_tar(super::tar_decoder(k, BufReader::new(f)))?
         }
         ArchiveKind::Gz => read_gz(path)?,
+        k @ (ArchiveKind::Bz2 | ArchiveKind::Xz | ArchiveKind::Zst) => read_single(path, k)?,
         ArchiveKind::SevenZ => read_7z(path)?,
         ArchiveKind::Iso => read_iso(path)?,
     };
@@ -218,6 +223,149 @@ fn read_gz(path: &Path) -> Result<Vec<IndexEntry>, ArchiveError> {
         },
     );
     Ok(raw)
+}
+
+// ---- bz2, xz, zst (one compressed file) ----
+
+/// The name of the one file in a bz2, xz or zst file: the file's own name without the
+/// suffix (these formats keep no name), or `data` when nothing is left.
+pub(crate) fn single_name(path: &Path) -> String {
+    let n = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cut = n.rfind('.').unwrap_or(n.len());
+    let stem = &n[..cut];
+    if stem.is_empty() || normalize_name(stem).is_none() {
+        "data".to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
+fn read_single(path: &Path, kind: ArchiveKind) -> Result<Vec<IndexEntry>, ArchiveError> {
+    let f = File::open(path).map_err(|e| io_err(&e, path))?;
+    let md = f.metadata().map_err(|e| io_err(&e, path))?;
+    let size = match stored_single_size(path, kind) {
+        Some(n) => n,
+        None => counted_size(path, kind, f)?,
+    };
+    use std::os::unix::fs::MetadataExt;
+    let mut raw = Vec::new();
+    push(
+        &mut raw,
+        &single_name(path),
+        Meta {
+            size,
+            mtime: md.mtime(),
+            ..Meta::default()
+        },
+    );
+    Ok(raw)
+}
+
+/// Output counted at most for a lone compressed file that stores no size: past it the size is
+/// shown as 0 (unknown) rather than keep the CPU busy (a small file can expand enormously).
+const COUNT_LIMIT: u64 = 1 << 30;
+
+/// Decompresses to count the size, up to COUNT_LIMIT (then 0).
+fn counted_size(path: &Path, kind: ArchiveKind, f: File) -> Result<u64, ArchiveError> {
+    let mut d = super::tar_decoder(kind, BufReader::new(f)).take(COUNT_LIMIT + 1);
+    let n = io::copy(&mut d, &mut io::sink()).map_err(|e| io_err(&e, path))?;
+    Ok(if n > COUNT_LIMIT { 0 } else { n })
+}
+
+/// The size a single-stream xz index records, when it does. (A zstd frame header is not
+/// enough: a file can hold several frames, or start with a skippable one.)
+fn stored_single_size(path: &Path, kind: ArchiveKind) -> Option<u64> {
+    let mut f = File::open(path).ok()?;
+    match kind {
+        ArchiveKind::Xz => {
+            let len = f.metadata().ok()?.len();
+            xz_single_stream_size(&mut f, len)
+        }
+        _ => None,
+    }
+}
+
+/// The uncompressed size from an xz file's index, when the file is exactly one stream
+/// (header, blocks, index, footer, optional zero padding); None otherwise.
+fn xz_single_stream_size(f: &mut File, len: u64) -> Option<u64> {
+    const HEADER: u64 = 12;
+    const FOOTER: u64 = 12;
+    // Stream padding: zero bytes in multiples of 4 after the footer (read once, at most 64 KiB:
+    // more padding than that is not a file worth trusting).
+    let tail_len = len.min(64 * 1024);
+    let mut tail = vec![0u8; tail_len as usize];
+    f.seek(SeekFrom::Start(len - tail_len)).ok()?;
+    f.read_exact(&mut tail).ok()?;
+    let zeros = tail.iter().rev().take_while(|b| **b == 0).count() as u64 / 4 * 4;
+    if zeros == tail_len && len > tail_len {
+        return None;
+    }
+    let end = len - zeros;
+    if end < HEADER + FOOTER {
+        return None;
+    }
+    let mut footer = [0u8; 12];
+    f.seek(SeekFrom::Start(end - FOOTER)).ok()?;
+    f.read_exact(&mut footer).ok()?;
+    if &footer[10..12] != b"YZ" {
+        return None;
+    }
+    let backward = (u64::from(u32::from_le_bytes(footer[4..8].try_into().ok()?)) + 1) * 4;
+    let index_start = (end - FOOTER).checked_sub(backward)?;
+    if backward > 1 << 24 {
+        return None;
+    }
+    let mut index = vec![0u8; backward as usize];
+    f.seek(SeekFrom::Start(index_start)).ok()?;
+    f.read_exact(&mut index).ok()?;
+    let mut pos = 0usize;
+    let varint = |pos: &mut usize| -> Option<u64> {
+        let mut v = 0u64;
+        for i in 0..9 {
+            let b = *index.get(*pos)?;
+            *pos += 1;
+            v |= u64::from(b & 0x7F) << (7 * i);
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    };
+    if *index.first()? != 0 {
+        return None;
+    }
+    pos += 1;
+    let records = varint(&mut pos)?;
+    let (mut blocks, mut size) = (0u64, 0u64);
+    for _ in 0..records {
+        let unpadded = varint(&mut pos)?;
+        let uncompressed = varint(&mut pos)?;
+        blocks = blocks.checked_add(unpadded.div_ceil(4) * 4)?;
+        size = size.checked_add(uncompressed)?;
+    }
+    // One stream only: its blocks start right after the header at offset 0.
+    (index_start.checked_sub(blocks)? == HEADER).then_some(size)
+}
+
+fn extract_single(
+    path: &Path,
+    kind: ArchiveKind,
+    index: &ArchiveIndex,
+    sel: &Selector,
+    sink: &mut Sink,
+) -> Result<(), ArchiveError> {
+    let Some(e) = index.entries.first() else {
+        return Ok(());
+    };
+    let Some(rel) = sel.rel(&e.path) else {
+        return Ok(());
+    };
+    let f = File::open(path).map_err(|e| io_err(&e, path))?;
+    let mut d = super::tar_decoder(kind, BufReader::new(f));
+    sink.entry(&rel, Kind::File, Some(e.mode), e.mtime, &mut d)
 }
 
 // ---- 7z ----
@@ -677,11 +825,18 @@ pub fn extract(
     };
     match kind {
         ArchiveKind::Zip => extract_zip(path, &sel, password, &mut sink)?,
-        k @ (ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz) => {
+        k @ (ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarBz2
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZst) => {
             let f = File::open(path).map_err(|e| io_err(&e, path))?;
             extract_tar(super::tar_decoder(k, BufReader::new(f)), &sel, &mut sink)?;
         }
         ArchiveKind::Gz => extract_gz(path, &index, &sel, &mut sink)?,
+        k @ (ArchiveKind::Bz2 | ArchiveKind::Xz | ArchiveKind::Zst) => {
+            extract_single(path, k, &index, &sel, &mut sink)?
+        }
         ArchiveKind::SevenZ => extract_7z(path, &sel, &mut sink)?,
         ArchiveKind::Iso => extract_iso(path, &sel, &mut sink)?,
     }
@@ -963,6 +1118,104 @@ mod tests {
     }
 
     #[test]
+    fn single_compressed_files_list_and_extract() {
+        let t = tempfile::tempdir().unwrap();
+        for (kind, file) in [
+            (ArchiveKind::Bz2, "dump.sql.bz2"),
+            (ArchiveKind::Xz, "dump.sql.XZ"),
+            (ArchiveKind::Zst, "dump.sql.zst"),
+        ] {
+            let p = t.path().join(file);
+            let data = vec![b'q'; 70_000];
+            build(kind, &p, &[("x", Some(&data[..]))]);
+            let v = list(&p, kind, "");
+            assert_eq!(names(&v), ["dump.sql"], "{kind:?}");
+            assert_eq!(v[0].size, 70_000, "{kind:?}");
+            let dest = tempfile::tempdir().unwrap();
+            let n = extract(
+                &p,
+                kind,
+                &items(&["dump.sql"]),
+                dest.path(),
+                None,
+                &Obs::default(),
+            )
+            .unwrap();
+            assert_eq!(n, 1, "{kind:?}");
+            assert_eq!(std::fs::read(dest.path().join("dump.sql")).unwrap(), data);
+            // A name that is only the suffix still gives the entry a name.
+            let bare = t
+                .path()
+                .join(format!(".{}", file.rsplit('.').next().unwrap()));
+            std::fs::copy(&p, &bare).unwrap();
+            assert_eq!(names(&list(&bare, kind, "")), ["data"], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn single_file_sizes_come_from_the_header_when_stored() {
+        let t = tempfile::tempdir().unwrap();
+        let one = t.path().join("one.xz");
+        build(ArchiveKind::Xz, &one, &[("x", Some(&b"hello world"[..]))]);
+        assert_eq!(super::stored_single_size(&one, ArchiveKind::Xz), Some(11));
+        // Two streams back to back: the last index alone would undercount, so it is counted.
+        let two = t.path().join("two.xz");
+        let mut bytes = std::fs::read(&one).unwrap();
+        bytes.extend(std::fs::read(&one).unwrap());
+        std::fs::write(&two, bytes).unwrap();
+        assert_eq!(super::stored_single_size(&two, ArchiveKind::Xz), None);
+        assert_eq!(list(&two, ArchiveKind::Xz, "")[0].size, 22);
+        // Padded with zeros after the footer: still read from the index.
+        let padded = t.path().join("padded.xz");
+        let mut bytes = std::fs::read(&one).unwrap();
+        bytes.extend([0u8; 8]);
+        std::fs::write(&padded, bytes).unwrap();
+        assert_eq!(
+            super::stored_single_size(&padded, ArchiveKind::Xz),
+            Some(11)
+        );
+        // zstd: always counted (frames and skippable frames make the header untrustworthy).
+        let z = t.path().join("two.zst");
+        let mut zb = zstd::bulk::compress(b"0123456789", 3).unwrap();
+        zb.extend(zstd::bulk::compress(b"abc", 3).unwrap());
+        std::fs::write(&z, zb).unwrap();
+        assert_eq!(list(&z, ArchiveKind::Zst, "")[0].size, 13);
+    }
+
+    #[test]
+    fn zip_with_other_compression_methods_reads() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::CompressionMethod as M;
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("m.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        let methods = [("b.txt", M::Bzip2), ("z.txt", M::Zstd), ("x.txt", M::Xz)];
+        for (n, m) in methods {
+            w.start_file(n, SimpleFileOptions::default().compression_method(m))
+                .unwrap();
+            w.write_all(n.repeat(500).as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        extract(
+            &p,
+            ArchiveKind::Zip,
+            &items(&[""]),
+            dest.path(),
+            None,
+            &Obs::default(),
+        )
+        .unwrap();
+        for (n, _) in methods {
+            assert_eq!(
+                std::fs::read_to_string(dest.path().join(n)).unwrap(),
+                n.repeat(500)
+            );
+        }
+    }
+
+    #[test]
     fn seven_z_lists() {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("a.7z");
@@ -980,7 +1233,11 @@ mod tests {
             ArchiveKind::Zip,
             ArchiveKind::Tar,
             ArchiveKind::TarGz,
+            ArchiveKind::TarZst,
             ArchiveKind::Gz,
+            ArchiveKind::Bz2,
+            ArchiveKind::Xz,
+            ArchiveKind::Zst,
             ArchiveKind::SevenZ,
         ] {
             let p = t.path().join("a.bin");

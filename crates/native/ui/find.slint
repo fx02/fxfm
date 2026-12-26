@@ -2,8 +2,8 @@
 // and containing-text search over the index or the current folder, with a result list that
 // goes to a file (Enter), views it (F3) or feeds the panel (Feed to listbox).
 
-import { ListView, LineEdit } from "std-widgets.slint";
-import { Theme, DlgBtn, Check } from "common.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme, DlgBtn, Check, Field } from "common.slint";
 
 export struct FindRow {
     name: string,
@@ -100,7 +100,9 @@ export component FindWindow inherits Window {
     title: "Find files";
     background: Theme.chrome;
     in property <length> chrome-font: 13px;
+    in property <string> dialog-family;
     default-font-size: root.chrome-font;
+    default-font-family: root.dialog-family;
     in-out property <string> name;
     in-out property <string> text;
     in property <[FindRow]> rows;
@@ -203,12 +205,12 @@ export component FindWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "Name:"; color: Theme.text; vertical-alignment: center; min-width: 40px; }
-                nf := LineEdit { text <=> root.name; edited => { root.edited(); } }
+                nf := Field { text <=> root.name; edited => { root.edited(); } }
             }
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "Text:"; color: Theme.text; vertical-alignment: center; min-width: 40px; }
-                LineEdit {
+                Field {
                     text <=> root.text;
                     placeholder-text: "searches the current folder";
                     edited => { root.edited(); }

@@ -177,6 +177,7 @@ impl App {
             Ok(ui) => ui,
             Err(e) => return self.show_error(format!("Find files: {e}")),
         };
+        crate::physical::hook(ui.window());
         crate::app::apply_window_geom(ui.window(), self.layouts.get("find"));
         let saved_sort = self.layouts.get("find").and_then(|l| {
             let by = l.get("sortBy")?.as_str()?;
@@ -186,7 +187,10 @@ impl App {
         });
         self.state.search.acquire();
         let m = self.find.memory.clone();
-        ui.set_chrome_font(self.settings.font_size.clamp(8, 40) as f32 * 0.88);
+        ui.set_chrome_font(self.settings.dialog_font_px());
+        ui.set_dialog_family(
+            crate::fontcheck::family_or_system(&self.settings.dialog_font_family).into(),
+        );
         ui.set_name(m.query.as_str().into());
         ui.set_text(m.text.as_str().into());
         let cols = fxfm_ui_model::results::result_columns_json(

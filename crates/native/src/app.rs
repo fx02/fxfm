@@ -41,6 +41,14 @@ const SORT_TABS: [(&str, SortBy); 4] = [
     ("Date", SortBy::Date),
 ];
 
+/// The sort tabs' hover tips (the webview's titles).
+const SORT_TIPS: [&str; 4] = [
+    "Sort by name (Ctrl+F3); again: reverse",
+    "Sort by extension (Ctrl+F4); again: reverse",
+    "Sort by size, largest first (Ctrl+F6); again: reverse",
+    "Sort by date/time, newest first (Ctrl+F5); again: reverse",
+];
+
 /// The F-key bar (same as the webview's).
 const FKEYS: [(&str, &str); 7] = [
     ("F3 View", "cm_view"),
@@ -122,6 +130,8 @@ pub struct App {
     message_error: bool,
     message_timer: slint::Timer,
     pub(crate) archives: RemoteArchives,
+    /// Server archives being downloaded (Enter again waits for the first).
+    pub(crate) downloading: std::collections::HashSet<String>,
     pub(crate) dialogs: crate::dialog::Dialogs,
     pub(crate) ops: crate::ops::Ops,
     pub(crate) dnd: crate::dnd::Dnd,
@@ -183,6 +193,8 @@ pub struct App {
     pub(crate) results: [Option<crate::results::Results>; 2],
     /// Ctrl+B is reading a folder tree.
     pub(crate) branch_busy: bool,
+    /// The server archive whose download note is open.
+    pub(crate) download_note: Option<String>,
 }
 
 fn side_name(i: usize) -> &'static str {
@@ -271,11 +283,13 @@ impl App {
         ];
         ui.set_left_rows(ModelRc::from(sides[0].model.clone()));
         ui.set_right_rows(ModelRc::from(sides[1].model.clone()));
-        if let Some(w) = session.window {
+        if let Some(w) = session.window.filter(|w| w.w >= 200 && w.h >= 150) {
             ui.window()
                 .set_size(slint::LogicalSize::new(w.w as f32, w.h as f32));
-            ui.window()
-                .set_position(slint::LogicalPosition::new(w.x as f32, w.y as f32));
+            let (x, y) = (f64::from(w.x), f64::from(w.y));
+            if on_screen(ui.window(), x, y, f64::from(w.w), f64::from(w.h)) {
+                set_window_place(ui.window(), x, y);
+            }
         }
         let mut app = App {
             volumes: api::list_volumes(&state),
@@ -310,6 +324,7 @@ impl App {
             message_error: false,
             message_timer: slint::Timer::default(),
             archives: RemoteArchives::new(),
+            downloading: Default::default(),
             dialogs: Default::default(),
             ops: Default::default(),
             dnd: Default::default(),
@@ -348,6 +363,7 @@ impl App {
             sync: Default::default(),
             results: [None, None],
             branch_busy: false,
+            download_note: None,
             settings,
         };
         app.apply_settings(ui);
@@ -375,6 +391,46 @@ impl App {
         with(|app| app.pending_edits(edits));
         with(|app| app.auto_connect_shares());
         with(|app| app.translocation_dialog());
+        with(|app| app.first_run_conflict_hint());
+    }
+
+    /// First run: warns once when a (default) binding is one macOS takes first.
+    fn first_run_conflict_hint(&mut self) {
+        if self.settings.conflict_hint_shown {
+            return;
+        }
+        let conflicts = self
+            .state
+            .keymap
+            .lock()
+            .map(|k| k.system_conflicts(&self.settings.modifiers))
+            .unwrap_or_default();
+        if conflicts.is_empty() {
+            return;
+        }
+        self.settings.conflict_hint_shown = true;
+        if let Err(e) = api::save_settings(&self.state, self.settings.clone()) {
+            eprintln!("fxfm-native: save_settings: {e}");
+        }
+        let lines = conflicts
+            .iter()
+            .filter_map(|(c, _)| c.parse::<fxfm_core::keymap::KeyCombo>().ok())
+            .map(|c| fxfm_ui_model::dialogs::conflict_message(&c, &self.mods))
+            .collect();
+        let buttons = vec![
+            crate::dialog::Btn::new("Open Keyboard Shortcuts", Some("open")),
+            crate::dialog::Btn::new("OK", None),
+        ];
+        self.ask(
+            crate::dialog::Spec::new("Keyboard", lines, buttons),
+            |app, a| {
+                if a.value == Some("open") {
+                    if let Err(e) = api::open_keyboard_settings() {
+                        app.show_error(e);
+                    }
+                }
+            },
+        );
     }
 
     /// The first denied folder explains Full Disk Access (once: kept in the settings).
@@ -470,12 +526,22 @@ impl App {
         } else {
             &[]
         });
-        let font = s.font_size.clamp(8, 40) as f32;
+        let font = s.list_font_px();
         self.row_h = (font * 1.47).round();
         ui.set_font_size(font);
         ui.set_row_h(self.row_h);
         // "" = the system font (Slint's default), as in the webview.
-        ui.set_list_font(SharedString::from(s.font_family.as_str()));
+        ui.set_list_font(SharedString::from(crate::fontcheck::family_or_system(
+            s.font_family.as_str(),
+        )));
+        ui.set_chrome_font(s.main_font_px());
+        ui.set_main_family(SharedString::from(crate::fontcheck::family_or_system(
+            s.main_font_family.as_str(),
+        )));
+        ui.set_dialog_font(s.dialog_font_px());
+        ui.set_dialog_family(SharedString::from(crate::fontcheck::family_or_system(
+            s.dialog_font_family.as_str(),
+        )));
         // Drawn icons: Finder's fall back to the classic ones until they arrive.
         ui.set_icon_style(match s.icons.as_str() {
             "outline" => 1,
@@ -770,13 +836,128 @@ impl App {
             EnterAction::OpenDefault(path) => self.open_default_copy(i, path, false),
             // A link on a server: opened as a file; when it is a folder, entered.
             EnterAction::OpenLink(path) => self.open_default_copy(i, path, true),
-            EnterAction::RemoteArchive(_) => {
-                self.show_error(
-                    "Archives on a server cannot be opened in the native build yet".into(),
-                );
-            }
+            EnterAction::RemoteArchive(path) => self.enter_remote_archive(i, path),
             EnterAction::Message(m) => self.show_message(m),
         }
+    }
+
+    /// Enter on an archive on a server: a tracked local copy is downloaded (changes are
+    /// offered for upload back, `edit://changed`) and entered; [..] at its root goes back.
+    fn enter_remote_archive(&mut self, i: usize, path: String) {
+        if !self.downloading.insert(path.clone()) {
+            return;
+        }
+        let state = self.state.clone();
+        let parent = self.panel_ref(i).location.clone();
+        let note = format!(
+            "Downloading {}…",
+            fxfm_ui_model::location::last_component(&path)
+        );
+        self.show_message(note.clone());
+        // After 300 ms a note with the bytes so far and Cancel (also Esc), as in the webview.
+        let p = path.clone();
+        let n = note.clone();
+        slint::Timer::single_shot(Duration::from_millis(300), move || {
+            with(|app| {
+                if !app.downloading.contains(&p) {
+                    return;
+                }
+                let mut spec = crate::dialog::Spec::new(
+                    "Download",
+                    vec![n],
+                    vec![crate::dialog::Btn::new("Cancel", None)],
+                );
+                spec.job = Some(DOWNLOAD_NOTE);
+                app.download_note = Some(p.clone());
+                app.ask(spec, move |_, _| api::cancel_download(p));
+            });
+        });
+        std::thread::spawn(move || {
+            let r = api::open_remote_archive(&state, &path);
+            later(move |app| {
+                app.downloading.remove(&path);
+                if app.download_note.as_deref() == Some(path.as_str()) {
+                    app.download_note = None;
+                    app.close_job_dialogs(DOWNLOAD_NOTE);
+                }
+                if !app.message_error && app.message == note {
+                    app.show_message(String::new());
+                }
+                match r {
+                    // Only if the panel is still where Enter was pressed.
+                    Ok(local) if app.panel_ref(i).location == parent => {
+                        app.archives.insert(local.clone(), parent);
+                        app.go(i, &local, None);
+                    }
+                    Ok(_) => {}
+                    Err(e) if e == "Download cancelled" => app.show_message(format!(
+                        "Download of {} cancelled",
+                        fxfm_ui_model::location::last_component(&path)
+                    )),
+                    Err(e) => app.show_error(format!("Cannot open {path}: {e}")),
+                }
+            });
+        });
+    }
+
+    /// `download://progress`: the bytes so far in the open download note.
+    fn download_progress(&mut self, p: &serde_json::Value) {
+        let loc = p.get("location").and_then(|v| v.as_str()).unwrap_or("");
+        if self.download_note.as_deref() != Some(loc) {
+            return;
+        }
+        let n = |k: &str| p.get(k).and_then(serde_json::Value::as_i64).unwrap_or(0);
+        let (done, total) = (n("done"), n("total"));
+        let name = fxfm_ui_model::location::last_component(loc);
+        let mut line = format!(
+            "Downloading {name}… {} / {} bytes",
+            fxfm_ui_model::format::group_thousands(done),
+            fxfm_ui_model::format::group_thousands(total)
+        );
+        if total > 0 {
+            line.push_str(&format!(" ({} %)", (done * 100 / total).min(100)));
+        }
+        if let Some(spec) = self
+            .dialogs
+            .front_mut()
+            .filter(|d| d.job == Some(DOWNLOAD_NOTE))
+        {
+            spec.lines = vec![line];
+        }
+    }
+
+    /// Panel `i`'s folder for the command line: a results list uses the folder it came from.
+    pub(crate) fn work_folder(&self, i: usize) -> String {
+        let p = &self.sides[i].panel.location;
+        let back = self.results[i].as_ref().map(|r| r.back.location.as_str());
+        if back.is_some() || fxfm_ui_model::location::is_search_location(p) {
+            return back
+                .filter(|l| !l.is_empty())
+                .unwrap_or(self.home.as_str())
+                .to_string();
+        }
+        p.clone()
+    }
+
+    /// Panel `i`'s folder for the hotlist: as `work_folder`, and the server folder for the
+    /// local copy of an archive on a server.
+    pub(crate) fn hotlist_folder(&self, i: usize) -> String {
+        let work = self.work_folder(i);
+        fxfm_ui_model::archives::remote_archive_of(&work, &self.archives).map_or(work, |a| a.parent)
+    }
+
+    /// The server `location` is on, also inside the local copy of one of its archives.
+    pub(crate) fn server_of(&self, location: &str) -> Option<String> {
+        let archive = fxfm_ui_model::archives::remote_archive_of(location, &self.archives);
+        let loc = archive.as_ref().map_or(location, |a| a.parent.as_str());
+        fxfm_ui_model::location::parse_remote(loc).map(|r| r.server)
+    }
+
+    /// Forgets the archive copies of server `name` (disconnecting removes the copies).
+    pub(crate) fn forget_archives(&mut self, name: &str) {
+        self.archives.retain(|_, parent| {
+            fxfm_ui_model::location::parse_remote(parent).is_none_or(|r| r.server != name)
+        });
     }
 
     /// Opens `path` with its default app; a file in an archive or on a server is copied out
@@ -872,6 +1053,7 @@ impl App {
             }
             e if e.starts_with("job://") => self.job_event(e, payload),
             "edit://changed" => self.edit_changed(&payload),
+            "download://progress" => self.download_progress(&payload),
             fxfm_backend::audio::STATE_EVENT => self.audio_event(payload),
             "search://batch" => self.find_event(event, payload),
             "search://status" => {
@@ -888,7 +1070,7 @@ impl App {
                 self.servers_lost(&lost);
             }
             fxfm_backend::dragdrop::ENDED_EVENT => self.drag_ended(&payload),
-            "volumes://changed" => {
+            "volumes://changed" | fxfm_backend::volwatch::SPACE_EVENT => {
                 if let Ok(v) = serde_json::from_value::<Vec<Volume>>(payload) {
                     self.volumes = v;
                 }
@@ -1769,7 +1951,8 @@ impl App {
     fn info(&self, i: usize, active: bool) -> PanelInfo {
         let p = &self.sides[i].panel;
         let vol = volume_for(&self.volumes, &p.location);
-        let server = fxfm_ui_model::location::parse_remote(&p.location).map(|r| r.server);
+        // Inside the copy of a server archive: still that server.
+        let server = self.server_of(&p.location);
         let (combo, free) = match vol {
             // On a server: its name instead of a disk, its address instead of the free space.
             _ if server.is_some() => {
@@ -1802,9 +1985,16 @@ impl App {
                 "*.*",
             )
         };
+        let unsorted = (p.sort.by == SortBy::None).then(|| {
+            format!(
+                "Unsorted{} (Ctrl+F7)",
+                if p.sort.desc { ", reversed" } else { "" }
+            )
+        });
         let tabs: Vec<Tab> = SORT_TABS
             .iter()
-            .map(|(label, by)| {
+            .zip(SORT_TIPS)
+            .map(|((label, by), tip)| {
                 let on = p.sort.by == *by;
                 let arrow = if !on {
                     ""
@@ -1816,16 +2006,22 @@ impl App {
                 Tab {
                     label: format!("{label}{arrow}").into(),
                     on,
+                    tip: unsorted.clone().unwrap_or_else(|| tip.to_string()).into(),
                 }
             })
             .collect();
-        let here_server = fxfm_ui_model::location::parse_remote(&p.location).map(|r| r.server);
+        let here_server = self.server_of(&p.location);
         let mut drives: Vec<Drive> = self
             .drives()
             .iter()
             .map(|v| Drive {
                 label: v.name.as_str().into(),
                 on: here_server.is_none() && vol.is_some_and(|c| c.path == v.path),
+                tip: if v.smb.is_some() && v.mounted == Some(false) {
+                    "Not mounted: click to mount the share".into()
+                } else {
+                    v.path.as_str().into()
+                },
             })
             .collect();
         // One button per open connection; it opens the server's root.
@@ -1835,6 +2031,7 @@ impl App {
                 .map(|c| Drive {
                     on: here_server.as_deref() == Some(c.name.as_str()),
                     label: c.name.into(),
+                    tip: c.display.into(),
                 }),
         );
         let (mut name, mut size, mut date, mut mode) =
@@ -1864,8 +2061,30 @@ impl App {
             (_, Some(t)) => t.to_string(),
             _ => String::new(),
         };
+        let lit = self.dnd.lit.filter(|(side, _)| *side == i);
+        let drop_row = lit
+            .and_then(|(_, k)| k)
+            .and_then(|k| i32::try_from(k.checked_sub(self.sides[i].top)?).ok())
+            .unwrap_or(-1);
+        let rename_row = self
+            .ops
+            .rename
+            .as_ref()
+            .filter(|r| r.side == i && self.field == crate::fields::Field::Rename(i))
+            .and_then(|r| {
+                let p = &self.sides[i].panel;
+                let k = p
+                    .entries
+                    .iter()
+                    .position(|e| !e.up && e.entry.name == r.name)?;
+                i32::try_from(k.checked_sub(self.sides[i].top)?).ok()
+            })
+            .unwrap_or(-1);
         PanelInfo {
             active,
+            rename_row,
+            drop_lit: lit.is_some(),
+            drop_row,
             combo: combo.into(),
             free: free.into(),
             cur: cur.into(),
@@ -2029,6 +2248,9 @@ fn connect(ui: &MainWindow) {
     ui.on_filter_key(move |i, text, c, a, s, m| {
         with(|app| app.filter_key(i as usize, &text, mods(c, a, s, m))).unwrap_or(false)
     });
+    ui.on_rename_key(move |i, text, c, a, s, m| {
+        with(|app| app.rename_key(i as usize, &text, mods(c, a, s, m))).unwrap_or(false)
+    });
     ui.on_cmd_key(move |text, c, a, s, m| {
         with(|app| app.cmdline_key(&text, mods(c, a, s, m))).unwrap_or(false)
     });
@@ -2037,6 +2259,8 @@ fn connect(ui: &MainWindow) {
         let f = match t {
             5 => Field::Filter(0),
             6 => Field::Filter(1),
+            20 => Field::Rename(0),
+            21 => Field::Rename(1),
             _ => Field::Cmdline,
         };
         with(|a| a.field_focused(f, on));
@@ -2046,6 +2270,9 @@ fn connect(ui: &MainWindow) {
     });
     ui.on_hot_select(|i| {
         with(|a| a.hot_select(i.max(0) as usize));
+    });
+    ui.on_hot_drop(|from, to| {
+        with(|a| a.hot_drop(from.max(0) as usize, to.max(0) as usize));
     });
     ui.on_hot_double(|i| {
         with(|a| a.hot_double(i.max(0) as usize));
@@ -2095,6 +2322,9 @@ fn connect(ui: &MainWindow) {
     ui.on_types_select(|i| {
         with(|a| a.types_select(i.max(0) as usize));
     });
+    ui.on_types_drop(|from, to| {
+        with(|a| a.types_drop(from.max(0) as usize, to.max(0) as usize));
+    });
     ui.on_types_double(|i| {
         with(|a| {
             a.types_select(i.max(0) as usize);
@@ -2115,6 +2345,9 @@ fn connect(ui: &MainWindow) {
     });
     ui.on_srv_key(move |text, c, a, s, m, l| {
         with(|app| app.srv_key(&text, mods(c, a, s, m), l)).unwrap_or(false)
+    });
+    ui.on_srv_drop(|from, to| {
+        with(|a| a.srv_drop(from.max(0) as usize, to.max(0) as usize));
     });
     ui.on_srv_row(|i, d| {
         with(|a| a.srv_row(i, d));
@@ -2145,12 +2378,28 @@ fn connect(ui: &MainWindow) {
     });
     {
         use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-        ui.window().on_winit_window_event(|_, ev| {
-            if let WindowEvent::DroppedFile(p) = ev {
-                let p = p.to_string_lossy().into_owned();
-                let _ = slint::invoke_from_event_loop(move || {
-                    with(|a| a.file_dropped(p));
-                });
+        ui.window().on_winit_window_event(|w, ev| {
+            crate::physical::note_winit(ev);
+            crate::dnd::note_pointer(ev, f64::from(w.scale_factor()));
+            match ev {
+                WindowEvent::DroppedFile(p) => {
+                    let p = p.to_string_lossy().into_owned();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|a| a.file_dropped(p));
+                    });
+                }
+                WindowEvent::HoveredFile(p) => {
+                    let p = p.to_string_lossy().into_owned();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with(|a| a.file_hovered(p));
+                    });
+                }
+                WindowEvent::HoveredFileCancelled => {
+                    let _ = slint::invoke_from_event_loop(|| {
+                        with(|a| a.hover_ended());
+                    });
+                }
+                _ => {}
             }
             EventResult::Propagate
         });
@@ -2191,6 +2440,9 @@ fn connect(ui: &MainWindow) {
 }
 
 /// A window's origin, when the platform tells it (Wayland does not).
+/// The server-archive download note's dialogs are closed through this pseudo job id.
+const DOWNLOAD_NOTE: u64 = u64::MAX - 8;
+
 pub(crate) type Origin = Option<(f64, f64)>;
 
 /// A window's place and size, logical pixels, in the terms `set_window_place` takes. Measured
@@ -2246,8 +2498,81 @@ pub(crate) fn apply_window_geom(w: &slint::Window, saved: Option<&serde_json::Va
         }
     }
     if let (Some(x), Some(y)) = (n("x"), n("y")) {
-        set_window_place(w, x, y);
+        let (width, height) = (n("width").unwrap_or(400.0), n("height").unwrap_or(300.0));
+        if on_screen(w, x, y, width, height) {
+            set_window_place(w, x, y);
+        }
     }
+}
+
+/// False when a saved place lies on no connected screen (a monitor was unplugged): the
+/// window is then left where the system puts it. True when the screens cannot be read.
+fn on_screen(w: &slint::Window, x: f64, y: f64, width: f64, height: f64) -> bool {
+    use fxfm_ui_model::listing::{rect_on_screen, Rect};
+    let screens = screen_rects(w);
+    if screens.is_empty() {
+        return true;
+    }
+    let r = Rect {
+        x,
+        y,
+        w: width,
+        h: height,
+    };
+    let ok = rect_on_screen(&r, &screens);
+    if !ok {
+        eprintln!("fxfm-native: saved window place {x},{y} is on no screen, not used");
+    }
+    ok
+}
+
+/// The connected screens, logical pixels, top-left origin as `set_window_place` takes.
+#[cfg(target_os = "macos")]
+fn screen_rects(_w: &slint::Window) -> Vec<fxfm_ui_model::listing::Rect> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    let screens = NSScreen::screens(mtm);
+    // AppKit counts y up from the bottom of the first (menu bar) screen.
+    let Some(top) = screens.iter().next().map(|s| s.frame().size.height) else {
+        return Vec::new();
+    };
+    screens
+        .iter()
+        .map(|s| {
+            let f = s.frame();
+            fxfm_ui_model::listing::Rect {
+                x: f.origin.x,
+                y: top - (f.origin.y + f.size.height),
+                w: f.size.width,
+                h: f.size.height,
+            }
+        })
+        .collect()
+}
+
+/// The connected screens as winit reports them (none before the window exists).
+#[cfg(not(target_os = "macos"))]
+fn screen_rects(w: &slint::Window) -> Vec<fxfm_ui_model::listing::Rect> {
+    use slint::winit_030::WinitWindowAccessor;
+    w.with_winit_window(|ww| {
+        ww.available_monitors()
+            .map(|m| {
+                let s = m.scale_factor();
+                let p = m.position().to_logical::<f64>(s);
+                let z = m.size().to_logical::<f64>(s);
+                fxfm_ui_model::listing::Rect {
+                    x: p.x,
+                    y: p.y,
+                    w: z.width,
+                    h: z.height,
+                }
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// A PDF file, by name (its own emoji in the Emoji icon style).

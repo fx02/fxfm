@@ -237,9 +237,9 @@ impl App {
                 }
                 let mut buttons: Vec<Btn> = hosts
                     .iter()
-                    .take(12)
+                    .take(crate::dialog::ROWS.len())
                     .enumerate()
-                    .map(|(i, h)| Btn::new(&smb_host_label(h), Some(INDEX[i])))
+                    .map(|(i, h)| Btn::new(&smb_host_label(h), Some(crate::dialog::ROWS[i])))
                     .collect();
                 buttons.push(Btn::new("Cancel", None));
                 let spec = Spec::new(
@@ -247,8 +247,15 @@ impl App {
                     vec!["Computers sharing files on the local network:".into()],
                     buttons,
                 );
+                let spec = Spec {
+                    choice: true,
+                    ..spec
+                };
                 app.ask(spec, move |app, a| {
-                    let Some(i) = a.value.and_then(|v| INDEX.iter().position(|x| *x == v)) else {
+                    let Some(i) = a
+                        .value
+                        .and_then(|v| crate::dialog::ROWS.iter().position(|x| *x == v))
+                    else {
                         return;
                     };
                     let h = &hosts[i];
@@ -386,7 +393,7 @@ impl App {
                 }
                 let mut buttons: Vec<Btn> = shares
                     .iter()
-                    .take(12)
+                    .take(crate::dialog::ROWS.len())
                     .enumerate()
                     .map(|(i, s)| {
                         let label = if s.comment.is_empty() {
@@ -394,13 +401,19 @@ impl App {
                         } else {
                             format!("{} — {}", s.name, s.comment)
                         };
-                        Btn::new(&label, Some(INDEX[i]))
+                        Btn::new(&label, Some(crate::dialog::ROWS[i]))
                     })
                     .collect();
                 buttons.push(Btn::new("Cancel", None));
-                let spec = Spec::new("Shares", vec![format!("Shares on {host}:")], buttons);
+                let spec = Spec {
+                    choice: true,
+                    ..Spec::new("Shares", vec![format!("Shares on {host}:")], buttons)
+                };
                 app.ask(spec, move |app, a| {
-                    let Some(i) = a.value.and_then(|v| INDEX.iter().position(|x| *x == v)) else {
+                    let Some(i) = a
+                        .value
+                        .and_then(|v| crate::dialog::ROWS.iter().position(|x| *x == v))
+                    else {
                         return;
                     };
                     if let Some(ui) = app.ui.upgrade() {
@@ -630,6 +643,3 @@ impl App {
 
 /// The busy notes of Browse… and Shares… close through this pseudo job id.
 const BROWSE: u64 = u64::MAX - 8;
-
-/// Button values for picking one of up to 12 hosts or shares.
-const INDEX: [&str; 12] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"];

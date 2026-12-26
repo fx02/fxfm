@@ -5,7 +5,7 @@
 //! removes it, Enter is OK, Escape Cancel. A double click hides or shows an item (adds or
 //! removes the hide character).
 //!
-//! Not yet: reordering by dragging a row with the mouse.
+//! Rows are reordered by Alt+Up/Down, the buttons, or by dragging a row with the mouse.
 
 use crate::app::App;
 use crate::keys::{self, SlintMods};
@@ -160,6 +160,22 @@ impl App {
         }
     }
 
+    /// Row `from` dragged onto row `to`: onto a submenu it goes inside, else into the row's slot.
+    pub fn hot_drop(&mut self, from: usize, to: usize) {
+        let Some(h) = &mut self.hotcfg else {
+            return;
+        };
+        let rows = flatten_nodes(&h.work.nodes);
+        let (Some(a), Some(b)) = (rows.get(from), rows.get(to)) else {
+            return;
+        };
+        let (a, b) = (a.path.clone(), b.path.clone());
+        if let Some(p) = fxfm_ui_model::hotlist::relocate_node(&mut h.work.nodes, &a, &b) {
+            h.sel = Some(p);
+            h.fields_stale = true;
+        }
+    }
+
     /// A double click: hides or shows the row (adds or removes the hide character).
     pub fn hot_double(&mut self, i: usize) {
         self.hot_select(i);
@@ -226,7 +242,7 @@ impl App {
             "help" => self.message("Help", HELP),
             "add" => {
                 let mut tmp = Vec::new();
-                let here = self.panel_ref(self.active).location.clone();
+                let here = self.hotlist_folder(self.active);
                 add_current(&mut tmp, &here, &self.home);
                 let Some(HotNode::Item(item)) = tmp.pop() else {
                     return;
@@ -297,7 +313,7 @@ impl App {
         let HotNode::Item(it) = node_at(&h.work.nodes, &s) else {
             return;
         };
-        let here = self.panel_ref(self.active).location.clone();
+        let here = self.hotlist_folder(self.active);
         let start = picker_start(&it.command, &self.home, &here);
         crate::pickers::folder(&start, move |app, dir| {
             if let Some(h) = &mut app.hotcfg {

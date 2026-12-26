@@ -21,6 +21,8 @@ pub struct Line {
     pub accel: Option<usize>,
     /// The lines of the submenu this line opens.
     pub sub: Option<Vec<Line>>,
+    /// The hover tip (empty: none).
+    pub tip: String,
 }
 
 impl Line {
@@ -29,6 +31,12 @@ impl Line {
             label: label.into(),
             ..Line::default()
         }
+    }
+
+    /// The line with a hover tip.
+    pub fn tip(mut self, tip: impl Into<String>) -> Line {
+        self.tip = tip.into();
+        self
     }
 
     pub fn sep() -> Line {
@@ -319,6 +327,7 @@ fn items_of(lines: &[Line]) -> Vec<PopItem> {
                 post: post.into(),
                 sep: l.sep,
                 sub: l.sub.is_some(),
+                tip: l.tip.as_str().into(),
                 items_before: items,
                 seps_before: seps,
             };

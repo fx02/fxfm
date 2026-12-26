@@ -95,7 +95,17 @@ pub fn rewrite(
                 write_zip(&file, &real, &plan.items, out, &mut prog)
             })
         }
-        ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz => {
+        k @ (ArchiveKind::Bz2 | ArchiveKind::Xz | ArchiveKind::Zst) => {
+            let (src, name) = plan_single(k, &index, edits)?;
+            commit(&real, &orig, obs, |out| {
+                write_single(k, &src, &name, out, obs)
+            })
+        }
+        ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarBz2
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarZst => {
             let (items, hard_links) = tar_items(open_tar(&file, &real, kind)?)?;
             let plan = Plan::with_links(items, hard_links).apply_all(edits)?;
             let mut prog = Prog::new(obs, &plan.items, 0);
@@ -1192,6 +1202,74 @@ fn write_gz(
     }
 }
 
+// ---- bz2, xz, zst (one compressed file) ----
+
+/// What a single-file format allows: new content for its one file, from a local file. Its
+/// name is the archive's own name, so renaming means renaming the archive.
+fn plan_single(
+    kind: ArchiveKind,
+    index: &ArchiveIndex,
+    edits: &[Edit],
+) -> Result<(PathBuf, String), ArchiveError> {
+    let ext = match kind {
+        ArchiveKind::Bz2 => ".bz2",
+        ArchiveKind::Xz => ".xz",
+        _ => ".zst",
+    };
+    let unsupported = || {
+        ArchiveError::Unsupported(format!(
+            "Not possible in a {ext} file (it holds exactly one file)"
+        ))
+    };
+    let Some(entry) = index.entries.first() else {
+        return Err(ArchiveError::Corrupt(format!("empty {ext} file")));
+    };
+    match edits {
+        [Edit::Add { src, inner }] => {
+            if norm(inner)? != entry.path {
+                return Err(unsupported());
+            }
+            let md = fs::metadata(src).map_err(|e| src_err(src, &e))?;
+            if !md.is_file() {
+                return Err(unsupported());
+            }
+            Ok((src.clone(), entry.path.clone()))
+        }
+        [Edit::Rename { .. }] => Err(ArchiveError::Unsupported(format!(
+            "A {ext} file keeps no name of its own: rename the {ext} file itself"
+        ))),
+        _ => Err(unsupported()),
+    }
+}
+
+fn write_single(
+    kind: ArchiveKind,
+    src: &Path,
+    name: &str,
+    out: File,
+    obs: &dyn OpObserver,
+) -> Result<File, ArchiveError> {
+    let f = File::open(src).map_err(|e| src_err(src, &e))?;
+    let md = f.metadata().map_err(|e| src_err(src, &e))?;
+    let item = Item {
+        path: name.to_string(),
+        fixed: false,
+        src: Src::Local(src.to_path_buf()),
+        is_dir: false,
+        is_symlink: false,
+        size: md.len(),
+        mode: md.mode(),
+        mtime: md.mtime(),
+    };
+    let mut prog = Prog::new(obs, std::slice::from_ref(&item), 0);
+    prog.start(&item)?;
+    let mut enc = super::TarSink::new(kind, BufWriter::new(out)).map_err(|e| prog.fail(e))?;
+    io::copy(&mut Meter::new(f, &mut prog), &mut enc).map_err(|e| prog.fail(e))?;
+    let bw = enc.finish().map_err(|e| prog.fail(e))?;
+    prog.item_done(&item)?;
+    into_file(bw)
+}
+
 // ---- 7z ----
 
 /// Removes the staging tree, first making its folders and files accessible again (extraction
@@ -1527,12 +1605,13 @@ mod tests {
         }
     }
 
-    const KINDS: [ArchiveKind; 6] = [
+    const KINDS: [ArchiveKind; 7] = [
         ArchiveKind::Zip,
         ArchiveKind::Tar,
         ArchiveKind::TarGz,
         ArchiveKind::TarBz2,
         ArchiveKind::TarXz,
+        ArchiveKind::TarZst,
         ArchiveKind::SevenZ,
     ];
 
@@ -1551,7 +1630,11 @@ mod tests {
             ArchiveKind::TarGz => "a.tar.gz",
             ArchiveKind::TarBz2 => "a.tar.bz2",
             ArchiveKind::TarXz => "a.tar.xz",
+            ArchiveKind::TarZst => "a.tar.zst",
             ArchiveKind::Gz => "a.txt.gz",
+            ArchiveKind::Bz2 => "a.txt.bz2",
+            ArchiveKind::Xz => "a.txt.xz",
+            ArchiveKind::Zst => "a.txt.zst",
             ArchiveKind::SevenZ => "a.7z",
             ArchiveKind::Iso => "a.iso",
         }
@@ -1810,6 +1893,53 @@ mod tests {
     }
 
     const GZ_MSG: &str = "Not possible in a .gz file (it holds exactly one file)";
+
+    #[test]
+    fn single_file_rules() {
+        for (kind, ext) in [
+            (ArchiveKind::Bz2, ".bz2"),
+            (ArchiveKind::Xz, ".xz"),
+            (ArchiveKind::Zst, ".zst"),
+        ] {
+            let t = tempfile::tempdir().unwrap();
+            let p = t.path().join(format!("notes.txt{ext}"));
+            build(kind, &p, &[("ignored", Some(b"old content"))]);
+            assert_eq!(
+                contents(&p, kind),
+                expect(&[("notes.txt", Some(b"old content"))]),
+                "{kind:?}"
+            );
+            let src = t.path().join("new.bin");
+            std::fs::write(&src, b"new content").unwrap();
+            run(&p, kind, &[add(&src, "notes.txt")]).unwrap();
+            assert_eq!(
+                contents(&p, kind),
+                expect(&[("notes.txt", Some(b"new content"))]),
+                "{kind:?}"
+            );
+            let orig = std::fs::read(&p).unwrap();
+            let one = format!("Not possible in a {ext} file (it holds exactly one file)");
+            for edits in [
+                vec![Edit::Mkdir { inner: "x".into() }],
+                vec![Edit::Delete {
+                    inner: "notes.txt".into(),
+                }],
+                vec![add(&src, "other.txt")],
+            ] {
+                assert_eq!(
+                    run(&p, kind, &edits),
+                    Err(ArchiveError::Unsupported(one.clone())),
+                    "{kind:?} {edits:?}"
+                );
+            }
+            let r = run(&p, kind, &[rename("notes.txt", "b.txt")]);
+            assert!(
+                matches!(&r, Err(ArchiveError::Unsupported(m)) if m.contains("rename the")),
+                "{kind:?}: {r:?}"
+            );
+            assert_eq!(std::fs::read(&p).unwrap(), orig, "{kind:?}");
+        }
+    }
 
     #[test]
     fn gz_rules() {

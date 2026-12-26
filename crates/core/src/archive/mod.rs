@@ -27,7 +27,14 @@ pub enum ArchiveKind {
     TarGz,
     TarBz2,
     TarXz,
+    TarZst,
     Gz,
+    /// One bzip2-compressed file.
+    Bz2,
+    /// One xz-compressed file.
+    Xz,
+    /// One Zstandard-compressed file.
+    Zst,
     SevenZ,
     /// ISO 9660 disc image, read-only.
     Iso,
@@ -37,21 +44,30 @@ impl ArchiveKind {
     /// Recognizes a supported archive by file name, case-insensitively.
     pub fn from_name(name: &str) -> Option<ArchiveKind> {
         let n = name.to_lowercase();
-        if n.ends_with(".tar.gz") || n.ends_with(".tgz") {
+        let ends = |s: &[&str]| s.iter().any(|x| n.ends_with(x));
+        if ends(&[".tar.gz", ".tgz"]) {
             Some(ArchiveKind::TarGz)
-        } else if n.ends_with(".tar.bz2") || n.ends_with(".tbz2") || n.ends_with(".tbz") {
+        } else if ends(&[".tar.bz2", ".tbz2", ".tbz", ".tb2"]) {
             Some(ArchiveKind::TarBz2)
-        } else if n.ends_with(".tar.xz") || n.ends_with(".txz") {
+        } else if ends(&[".tar.xz", ".txz"]) {
             Some(ArchiveKind::TarXz)
-        } else if n.ends_with(".gz") {
+        } else if ends(&[".tar.zst", ".tzst"]) {
+            Some(ArchiveKind::TarZst)
+        } else if ends(&[".gz"]) {
             Some(ArchiveKind::Gz)
-        } else if n.ends_with(".tar") {
+        } else if ends(&[".bz2"]) {
+            Some(ArchiveKind::Bz2)
+        } else if ends(&[".xz"]) {
+            Some(ArchiveKind::Xz)
+        } else if ends(&[".zst"]) {
+            Some(ArchiveKind::Zst)
+        } else if ends(&[".tar"]) {
             Some(ArchiveKind::Tar)
-        } else if n.ends_with(".zip") {
+        } else if ends(ZIP_SUFFIXES) {
             Some(ArchiveKind::Zip)
-        } else if n.ends_with(".7z") {
+        } else if ends(&[".7z"]) {
             Some(ArchiveKind::SevenZ)
-        } else if n.ends_with(".iso") {
+        } else if ends(&[".iso"]) {
             Some(ArchiveKind::Iso)
         } else {
             None
@@ -59,12 +75,31 @@ impl ArchiveKind {
     }
 }
 
+/// Names opened as zip archives: zip itself and the package formats that are plain zip files.
+/// Office documents and e-books (also zip inside) open with their app; Ctrl+PgDn enters them.
+pub const ZIP_SUFFIXES: &[&str] = &[
+    ".zip", ".jar", ".war", ".ear", ".apk", ".aab", ".ipa", ".xpi", ".whl", ".nupkg", ".vsix",
+    ".cbz",
+];
+
 impl ArchiveKind {
     /// A tar archive, plain or compressed as a whole.
     pub fn is_tar(self) -> bool {
         matches!(
             self,
-            ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz
+            ArchiveKind::Tar
+                | ArchiveKind::TarGz
+                | ArchiveKind::TarBz2
+                | ArchiveKind::TarXz
+                | ArchiveKind::TarZst
+        )
+    }
+
+    /// One compressed file (gz, bz2, xz, zst): the archive holds exactly one entry.
+    pub fn is_single(self) -> bool {
+        matches!(
+            self,
+            ArchiveKind::Gz | ArchiveKind::Bz2 | ArchiveKind::Xz | ArchiveKind::Zst
         )
     }
 
@@ -72,8 +107,8 @@ impl ArchiveKind {
     pub fn is_stream_compressed(self) -> bool {
         matches!(
             self,
-            ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz | ArchiveKind::Gz
-        )
+            ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarXz | ArchiveKind::TarZst
+        ) || self.is_single()
     }
 }
 
@@ -83,36 +118,60 @@ pub(crate) fn tar_decoder<'a, R: std::io::Read + 'a>(
     r: R,
 ) -> Box<dyn std::io::Read + 'a> {
     match kind {
-        ArchiveKind::TarGz => Box::new(flate2::read::GzDecoder::new(r)),
-        ArchiveKind::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),
-        ArchiveKind::TarXz => Box::new(lzma_rust2::XzReader::new(r, true)),
+        ArchiveKind::TarGz | ArchiveKind::Gz => Box::new(flate2::read::MultiGzDecoder::new(r)),
+        ArchiveKind::TarBz2 | ArchiveKind::Bz2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),
+        ArchiveKind::TarXz | ArchiveKind::Xz => Box::new(lzma_rust2::XzReader::new(r, true)),
+        ArchiveKind::TarZst | ArchiveKind::Zst => match zstd::stream::read::Decoder::new(r) {
+            Ok(d) => Box::new(d),
+            Err(e) => Box::new(FailingReader(Some(e))),
+        },
         _ => Box::new(r),
     }
 }
 
-/// A compressing writer for a tar archive of `kind`; `finish` ends the stream.
+/// A reader whose first read fails with the error a decoder gave when it was created.
+struct FailingReader(Option<std::io::Error>);
+
+impl std::io::Read for FailingReader {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(self
+            .0
+            .take()
+            .unwrap_or_else(|| std::io::Error::other("decoder failed")))
+    }
+}
+
+/// A compressing writer for a tar archive of `kind` (or for the one file of a bz2, xz or zst
+/// file); `finish` ends the stream.
 pub(crate) enum TarSink<W: std::io::Write> {
     Plain(W),
     Gz(flate2::write::GzEncoder<W>),
     Bz2(bzip2::write::BzEncoder<W>),
     Xz(lzma_rust2::XzWriter<W>),
+    Zst(zstd::stream::write::Encoder<'static, W>),
 }
 
 impl<W: std::io::Write> TarSink<W> {
     pub(crate) fn new(kind: ArchiveKind, w: W) -> std::io::Result<Self> {
         Ok(match kind {
-            ArchiveKind::TarGz => TarSink::Gz(flate2::write::GzEncoder::new(
+            ArchiveKind::TarGz | ArchiveKind::Gz => TarSink::Gz(flate2::write::GzEncoder::new(
                 w,
                 flate2::Compression::default(),
             )),
-            ArchiveKind::TarBz2 => TarSink::Bz2(bzip2::write::BzEncoder::new(
+            ArchiveKind::TarBz2 | ArchiveKind::Bz2 => TarSink::Bz2(bzip2::write::BzEncoder::new(
                 w,
                 bzip2::Compression::default(),
             )),
-            ArchiveKind::TarXz => TarSink::Xz(
+            ArchiveKind::TarXz | ArchiveKind::Xz => TarSink::Xz(
                 lzma_rust2::XzWriter::new(w, lzma_rust2::XzOptions::with_preset(6))
                     .map_err(std::io::Error::other)?,
             ),
+            ArchiveKind::TarZst | ArchiveKind::Zst => {
+                let mut e = zstd::stream::write::Encoder::new(w, 3)?;
+                // The size is not known up front; a checksum lets a damaged copy be noticed.
+                e.include_checksum(true)?;
+                TarSink::Zst(e)
+            }
             _ => TarSink::Plain(w),
         })
     }
@@ -123,6 +182,7 @@ impl<W: std::io::Write> TarSink<W> {
             TarSink::Gz(e) => e.finish(),
             TarSink::Bz2(e) => e.finish(),
             TarSink::Xz(e) => e.finish().map_err(std::io::Error::other),
+            TarSink::Zst(e) => e.finish(),
         }
     }
 }
@@ -134,6 +194,7 @@ impl<W: std::io::Write> std::io::Write for TarSink<W> {
             TarSink::Gz(e) => e.write(buf),
             TarSink::Bz2(e) => e.write(buf),
             TarSink::Xz(e) => e.write(buf).map_err(std::io::Error::other),
+            TarSink::Zst(e) => e.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -142,6 +203,7 @@ impl<W: std::io::Write> std::io::Write for TarSink<W> {
             TarSink::Gz(e) => e.flush(),
             TarSink::Bz2(e) => e.flush(),
             TarSink::Xz(e) => e.flush().map_err(std::io::Error::other),
+            TarSink::Zst(e) => e.flush(),
         }
     }
 }
@@ -199,6 +261,13 @@ pub fn open_by_content(path: &Path) -> Result<Option<ArchiveKind>, ArchiveError>
 /// The archive kind by the first bytes of the file (and its end, for zip files with a prefix
 /// such as self-extracting ones).
 pub fn sniff(path: &Path) -> Result<Option<ArchiveKind>, ArchiveError> {
+    sniff_with(path, true)
+}
+
+/// `deep`: also the ISO volume descriptor at 32 KiB and a zip end record near the end. Those
+/// are guesses (a tar holding a zip as its last member ends in one), good enough for
+/// Ctrl+PgDn but never to overrule a file's name.
+fn sniff_with(path: &Path, deep: bool) -> Result<Option<ArchiveKind>, ArchiveError> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).map_err(|e| read::io_err(&e, path))?;
     let len = f.metadata().map_err(|e| read::io_err(&e, path))?.len();
@@ -238,15 +307,28 @@ pub fn sniff(path: &Path) -> Result<Option<ArchiveKind>, ArchiveError> {
             ArchiveKind::Gz
         }));
     }
-    if starts(b"BZh") {
-        let f = reopen().map_err(|e| read::io_err(&e, path))?;
-        let b = inner(&mut bzip2::read::BzDecoder::new(f));
-        return Ok(is_tar(&b).then_some(ArchiveKind::TarBz2));
+    // A compressed stream: a tar inside, or one compressed file.
+    for (magic, tar, single) in [
+        (&b"BZh"[..], ArchiveKind::TarBz2, ArchiveKind::Bz2),
+        (
+            &[0xFD, b'7', b'z', b'X', b'Z', 0][..],
+            ArchiveKind::TarXz,
+            ArchiveKind::Xz,
+        ),
+        (
+            &[0x28, 0xB5, 0x2F, 0xFD][..],
+            ArchiveKind::TarZst,
+            ArchiveKind::Zst,
+        ),
+    ] {
+        if starts(magic) {
+            let f = reopen().map_err(|e| read::io_err(&e, path))?;
+            let b = inner(&mut *tar_decoder(tar, f));
+            return Ok(Some(if is_tar(&b) { tar } else { single }));
+        }
     }
-    if starts(&[0xFD, b'7', b'z', b'X', b'Z', 0]) {
-        let f = reopen().map_err(|e| read::io_err(&e, path))?;
-        let b = inner(&mut *tar_decoder(ArchiveKind::TarXz, f));
-        return Ok(is_tar(&b).then_some(ArchiveKind::TarXz));
+    if !deep {
+        return Ok(None);
     }
     if len >= 16 * 2048 + 6 {
         let mut vd = [0u8; 6];
@@ -282,6 +364,59 @@ fn read_up_to(r: &mut dyn std::io::Read, buf: &mut [u8]) -> std::io::Result<usiz
     Ok(n)
 }
 
+impl ArchiveKind {
+    /// The compression around the content (or the container format itself): kinds with the
+    /// same layer read the same first bytes.
+    fn layer(self) -> u8 {
+        match self {
+            ArchiveKind::Tar => 0,
+            ArchiveKind::TarGz | ArchiveKind::Gz => 1,
+            ArchiveKind::TarBz2 | ArchiveKind::Bz2 => 2,
+            ArchiveKind::TarXz | ArchiveKind::Xz => 3,
+            ArchiveKind::TarZst | ArchiveKind::Zst => 4,
+            ArchiveKind::Zip => 5,
+            ArchiveKind::SevenZ => 6,
+            ArchiveKind::Iso => 7,
+        }
+    }
+}
+
+/// What the content of each archive file was found to be, with the size and time it had.
+type ContentCache = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, Option<ArchiveKind>)>;
+static CONTENT_KINDS: Mutex<Option<ContentCache>> = Mutex::new(None);
+
+/// The kind of the archive file `path` whose name says `by_name`: the content's kind when
+/// the file starts with another format's header (a gzipped tar named `.tar`, a 7z named
+/// `.zip`), as TC does. Anything else keeps the name's kind, and a cloud placeholder is never
+/// read (that would download it).
+pub(crate) fn checked_kind(path: &Path, by_name: ArchiveKind) -> ArchiveKind {
+    let Ok(md) = std::fs::metadata(path) else {
+        return by_name;
+    };
+    if crate::search::scan::is_dataless(&md) {
+        return by_name;
+    }
+    let stamp = (md.len(), md.modified().ok());
+    let found = {
+        let map = CONTENT_KINDS.lock().unwrap_or_else(|e| e.into_inner());
+        map.as_ref()
+            .and_then(|m| m.get(path))
+            .filter(|c| (c.0, c.1) == stamp)
+            .map(|c| c.2)
+    };
+    let content = found.unwrap_or_else(|| {
+        let k = sniff_with(path, false).ok().flatten();
+        let mut map = CONTENT_KINDS.lock().unwrap_or_else(|e| e.into_inner());
+        map.get_or_insert_with(HashMap::new)
+            .insert(path.to_path_buf(), (stamp.0, stamp.1, k));
+        k
+    });
+    match content {
+        Some(k) if k.layer() != by_name.layer() => k,
+        _ => by_name,
+    }
+}
+
 /// Splits `loc` into archive file and inner path. The first component that is an existing
 /// regular file with a supported archive name (or one opened by content) is the archive.
 pub fn split_location(loc: &str) -> Option<ArchiveLoc> {
@@ -292,11 +427,12 @@ pub fn split_location(loc: &str) -> Option<ArchiveLoc> {
         cur.push(c.as_os_str());
         let Component::Normal(name) = c else { continue };
         let Some(kind) =
-            ArchiveKind::from_name(&name.to_string_lossy()).or_else(|| opened_by_content(&cur))
+            opened_by_content(&cur).or_else(|| ArchiveKind::from_name(&name.to_string_lossy()))
         else {
             continue;
         };
         if is_regular_file(&cur) {
+            let kind = checked_kind(&cur, kind);
             let inner = comps[i + 1..]
                 .iter()
                 .map(|c| c.as_os_str().to_string_lossy())
@@ -601,6 +737,7 @@ mod tests {
             ArchiveKind::TarGz,
             ArchiveKind::TarBz2,
             ArchiveKind::TarXz,
+            ArchiveKind::TarZst,
             ArchiveKind::SevenZ,
             ArchiveKind::Iso,
         ] {
@@ -611,6 +748,11 @@ mod tests {
         let gz = t.path().join("plain.dat");
         super::testutil::make_gz(&gz, Some("a.txt"), b"x");
         assert_eq!(sniff(&gz).unwrap(), Some(ArchiveKind::Gz));
+        for kind in [ArchiveKind::Bz2, ArchiveKind::Xz, ArchiveKind::Zst] {
+            let p = t.path().join(format!("one-{kind:?}.dat"));
+            build(kind, &p, &[("x", Some(b"just one file"))]);
+            assert_eq!(sniff(&p).unwrap(), Some(kind), "{kind:?}");
+        }
         let txt = t.path().join("notes.xyz");
         std::fs::write(&txt, b"just text").unwrap();
         assert_eq!(sniff(&txt).unwrap(), None);
@@ -635,6 +777,63 @@ mod tests {
         assert_eq!(sniff(&p).unwrap(), Some(ArchiveKind::Zip));
         let idx = read::read_index(&p, ArchiveKind::Zip).unwrap();
         assert_eq!(idx.entries.len(), 1);
+    }
+
+    #[test]
+    fn misnamed_archive_opens_as_its_content() {
+        let t = tempfile::tempdir().unwrap();
+        let items: &[super::testutil::Item] = &[("d", None), ("d/a.txt", Some(b"alpha"))];
+        for (name, real) in [
+            ("backup.tar", ArchiveKind::TarGz),
+            ("backup2.tar", ArchiveKind::TarXz),
+            ("plain.tar.gz", ArchiveKind::Tar),
+            ("seven.zip", ArchiveKind::SevenZ),
+        ] {
+            let p = t.path().join(name);
+            build(real, &p, items);
+            let l = split_location(&format!("{}/d", p.display())).unwrap();
+            assert_eq!(l.kind, real, "{name}");
+            assert_eq!(names(&list(&p, l.kind, "d")), ["a.txt"], "{name}");
+        }
+        // Same compression as the name says: the name decides (a .gz holding a tar stays a .gz).
+        let p = t.path().join("one.gz");
+        build(ArchiveKind::TarGz, &p, items);
+        assert_eq!(
+            split_location(&p.display().to_string()).unwrap().kind,
+            ArchiveKind::Gz
+        );
+        // Content fxfm does not know keeps the name's kind (and fails as before when read).
+        let p = t.path().join("junk.tar");
+        std::fs::write(&p, b"not an archive at all").unwrap();
+        assert_eq!(
+            split_location(&p.display().to_string()).unwrap().kind,
+            ArchiveKind::Tar
+        );
+        // A zip end record near the end is no header: a tar ending in a zip stays a tar.
+        let p = t.path().join("ends-in-zip.tar");
+        let zip = t.path().join("inner.zip");
+        build(ArchiveKind::Zip, &zip, items);
+        let mut bytes = vec![0u8; 1024];
+        bytes.extend(std::fs::read(&zip).unwrap());
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(sniff(&p).unwrap(), Some(ArchiveKind::Zip));
+        assert_eq!(
+            split_location(&p.display().to_string()).unwrap().kind,
+            ArchiveKind::Tar
+        );
+        // Rewritten with another format: the new content counts.
+        let p = t.path().join("swap.tar");
+        build(ArchiveKind::Tar, &p, items);
+        assert_eq!(
+            split_location(&p.display().to_string()).unwrap().kind,
+            ArchiveKind::Tar
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        build(ArchiveKind::TarBz2, &p, items);
+        assert_eq!(
+            split_location(&p.display().to_string()).unwrap().kind,
+            ArchiveKind::TarBz2
+        );
     }
 
     #[test]
@@ -674,13 +873,27 @@ mod tests {
         assert_eq!(ArchiveKind::from_name("x.gz"), Some(Gz));
         assert_eq!(ArchiveKind::from_name("x.7z"), Some(SevenZ));
         assert_eq!(ArchiveKind::from_name("x.rar"), None);
-        assert_eq!(ArchiveKind::from_name("x.bz2"), None);
+        assert_eq!(ArchiveKind::from_name("x.bz2"), Some(Bz2));
         assert_eq!(ArchiveKind::from_name("x.tar.bz2"), Some(TarBz2));
         assert_eq!(ArchiveKind::from_name("x.TBZ2"), Some(TarBz2));
         assert_eq!(ArchiveKind::from_name("x.tbz"), Some(TarBz2));
         assert_eq!(ArchiveKind::from_name("x.tar.xz"), Some(TarXz));
         assert_eq!(ArchiveKind::from_name("x.txz"), Some(TarXz));
-        assert_eq!(ArchiveKind::from_name("x.xz"), None);
+        assert_eq!(ArchiveKind::from_name("x.tar.zst"), Some(TarZst));
+        assert_eq!(ArchiveKind::from_name("x.TZST"), Some(TarZst));
+        assert_eq!(ArchiveKind::from_name("x.tb2"), Some(TarBz2));
+        assert_eq!(ArchiveKind::from_name("dump.sql.bz2"), Some(Bz2));
+        assert_eq!(ArchiveKind::from_name("log.xz"), Some(Xz));
+        assert_eq!(ArchiveKind::from_name("data.zst"), Some(Zst));
+        for zip in [
+            "a.jar", "b.WAR", "c.apk", "d.whl", "e.nupkg", "f.cbz", "g.ipa",
+        ] {
+            assert_eq!(ArchiveKind::from_name(zip), Some(Zip), "{zip}");
+        }
+        // Documents that are zip files inside still open with their app.
+        assert_eq!(ArchiveKind::from_name("report.docx"), None);
+        assert_eq!(ArchiveKind::from_name("book.epub"), None);
+        assert_eq!(ArchiveKind::from_name("x.xz"), Some(Xz));
     }
 
     #[test]

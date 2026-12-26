@@ -1,6 +1,6 @@
 [package]
 name = "fxfm-core"
-version = "0.1.40"
+version = "0.1.42"
 edition = "2021"
 
 [dependencies]
@@ -16,10 +16,11 @@ trash = "5"
 encoding_rs = "0.8"
 rand = "0.8"
 # Exact: packing with ZipCrypto uses `zip::unstable` (may change in patch releases).
-zip = { version = "=9.4.1", default-features = false, features = ["deflate", "deflate64", "aes-crypto", "time"] }
+zip = { version = "=9.4.1", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "xz", "ppmd", "zstd", "aes-crypto", "time"] }
 tar = "0.4"
 flate2 = "1"
 bzip2 = "0.6"
+zstd = { version = "0.14", default-features = false }
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["compress", "bzip2", "ppmd", "util"] }
 argon2 = "0.5"

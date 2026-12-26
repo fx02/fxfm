@@ -1,8 +1,6 @@
 //! Ctrl+D directory hotlist (phase 6), as `ui/hotlist.js`: the cascading menu at the active
 //! panel's top-left corner, its items' `cd` commands (and a target path for the other panel),
-//! Add current dir and Configure.
-//!
-//! Not yet: server locations in the hotlist (phase 7).
+//! Add current dir and Configure. A server location connects first (`resolve_location`).
 
 use crate::app::App;
 use crate::popup::Line;
@@ -138,7 +136,7 @@ impl App {
             .lock()
             .map(|h| h.clone())
             .unwrap_or_default();
-        let here = self.panel_ref(self.active).location.clone();
+        let here = self.hotlist_folder(self.active);
         add_current(&mut h.nodes, &here, &self.home);
         let title = match h.nodes.last() {
             Some(HotNode::Item(i)) => i.title.clone(),

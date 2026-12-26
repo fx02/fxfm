@@ -23,6 +23,8 @@ pub enum Field {
     /// The quick filter of side 0 or 1.
     Filter(usize),
     Cmdline,
+    /// F2: the inline rename field of side 0 or 1.
+    Rename(usize),
 }
 
 impl Field {
@@ -32,6 +34,7 @@ impl Field {
             Field::None => None,
             Field::Filter(i) => Some(5 + i as i32),
             Field::Cmdline => Some(7),
+            Field::Rename(i) => Some(20 + i as i32),
         }
     }
 }
@@ -77,6 +80,11 @@ impl App {
 
     /// A field got or lost the keyboard focus by a click (Slint moved it itself).
     pub fn field_focused(&mut self, f: Field, on: bool) {
+        // A click elsewhere ends the inline rename without renaming (webview: blur).
+        if !on && matches!(f, Field::Rename(_)) && self.field == f {
+            self.rename_close();
+            return;
+        }
         if on {
             if let Field::Filter(i) = f {
                 self.set_active(i);
@@ -121,6 +129,14 @@ impl App {
         let ev = keys::key_event(text, m, physical);
         let code = ev.as_ref().map(|e| e.code.clone());
         let combo = ev.and_then(|e| combo_from_event(&e, self.mods, fn_held));
+        // Command+A/C/V/X/Z edit the text even while Command acts as Alt or Ctrl.
+        let edit = fxfm_ui_model::pack::TextKey {
+            meta: m.meta,
+            code: code.as_deref().unwrap_or(""),
+        };
+        if fxfm_ui_model::pack::text_edit_key(&edit, &self.mods) {
+            return false;
+        }
         let plain = !(m.control || m.alt || m.meta || m.shift);
         match code.as_deref() {
             Some("Escape") if plain => {
@@ -169,7 +185,7 @@ impl App {
             return false;
         }
         ui.set_cmd_text("".into());
-        let dir = self.panel_ref(self.active).location.clone();
+        let dir = self.work_folder(self.active);
         let state = self.state.clone();
         std::thread::spawn(move || {
             if let Err(e) = api::run_in_terminal(&state, &dir, &command) {

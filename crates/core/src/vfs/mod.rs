@@ -346,6 +346,7 @@ pub(crate) fn resolve(ctx: &Ctx, loc: &str, enter: bool) -> Result<Option<Archiv
         };
         let p = &a.inner[..end];
         let file = ctx.nested_file(&a, p).map_err(|e| fail(e, &a.shown))?;
+        let kind = crate::archive::checked_kind(&file, kind);
         a = ArchiveLoc {
             archive: file,
             kind,

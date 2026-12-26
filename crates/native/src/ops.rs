@@ -73,8 +73,17 @@ struct Undo {
     plan: UndoPlan,
 }
 
+/// F2's inline rename: the entry being renamed.
+pub(crate) struct InlineRename {
+    pub(crate) side: usize,
+    pub(crate) dir: String,
+    pub(crate) name: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Ops {
+    /// The open inline rename field.
+    pub(crate) rename: Option<InlineRename>,
     pub(crate) jobs: HashMap<u64, Job>,
     /// Jobs in start order (the progress window shows the first foreground one).
     pub(crate) order: Vec<u64>,
@@ -954,7 +963,8 @@ impl App {
         });
     }
 
-    /// F2 / Shift+F6: rename the cursor entry (a path moves it there, as F6 would).
+    /// F2 / Shift+F6: the cursor entry's name edited in place over its row (webview
+    /// `renameInline`); a path moves it there, as F6 would.
     pub(crate) fn rename(&mut self) {
         let a = self.active;
         let p = self.panel_ref(a);
@@ -962,10 +972,71 @@ impl App {
             return;
         };
         let dir = p.location.clone();
-        let len = name.len();
-        let input = name.clone();
-        self.prompt("Rename", None, &input, Some((0, len)), move |app, value| {
-            let Some(value) = value else { return };
+        if let Some(ui) = self.ui.upgrade() {
+            let t = slint::SharedString::from(name.as_str());
+            if a == 0 {
+                ui.set_left_rename_text(t);
+            } else {
+                ui.set_right_rename_text(t);
+            }
+        }
+        self.ops.rename = Some(InlineRename { side: a, dir, name });
+        self.quick_search_end();
+        self.set_field(crate::fields::Field::Rename(a));
+        self.focus_changed = true;
+    }
+
+    /// Closes the inline rename field without renaming.
+    pub(crate) fn rename_close(&mut self) {
+        if let Some(r) = self.ops.rename.take() {
+            if self.field == crate::fields::Field::Rename(r.side) {
+                self.set_field(crate::fields::Field::None);
+            }
+        }
+    }
+
+    /// A key in the inline rename field (before the field sees it); true when used.
+    pub(crate) fn rename_key(&mut self, i: usize, text: &str, m: crate::keys::SlintMods) -> bool {
+        let code = crate::keys::key_event(text, m, crate::physical::take_code()).map(|e| e.code);
+        match code.as_deref() {
+            Some("Escape") => self.rename_close(),
+            Some("Enter") => {
+                let Some(ui) = self.ui.upgrade() else {
+                    return true;
+                };
+                let value = if i == 0 {
+                    ui.get_left_rename_text()
+                } else {
+                    ui.get_right_rename_text()
+                };
+                self.rename_save(value.to_string());
+            }
+            // Tab stays in the field (webview).
+            Some("Tab") => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// Enter in the rename field: an invalid name keeps the field open with the reason in the
+    /// message strip; anything else closes it and renames (or moves).
+    fn rename_save(&mut self, value: String) {
+        let Some(r) = self.ops.rename.as_ref() else {
+            return;
+        };
+        let (a, dir, name) = (r.side, r.dir.clone(), r.name.clone());
+        if let RenameDecision::Invalid { reason } = rename_decision(&name, value.trim(), Some(&dir))
+        {
+            self.show_error(format!("Cannot rename: {reason}"));
+            return;
+        }
+        self.rename_close();
+        self.rename_to(a, dir, name, value.trim().to_string());
+    }
+
+    fn rename_to(&mut self, a: usize, dir: String, name: String, value: String) {
+        let app = self;
+        {
             match rename_decision(&name, &value, Some(&dir)) {
                 RenameDecision::Same => {}
                 RenameDecision::Invalid { reason } => {
@@ -1008,7 +1079,7 @@ impl App {
                     });
                 }
             }
-        });
+        }
     }
 
     /// F4: the cursor file in the editor (Options → Editor).

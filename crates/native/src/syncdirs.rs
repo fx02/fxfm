@@ -189,9 +189,13 @@ impl App {
             Ok(ui) => ui,
             Err(e) => return self.show_error(format!("Synchronize dirs: {e}")),
         };
+        crate::physical::hook(ui.window());
         self.sync_load_layout();
         crate::app::apply_window_geom(ui.window(), self.layouts.get("sync"));
-        ui.set_chrome_font(self.settings.font_size.clamp(8, 40) as f32 * 0.88);
+        ui.set_chrome_font(self.settings.dialog_font_px());
+        ui.set_dialog_family(
+            crate::fontcheck::family_or_system(&self.settings.dialog_font_family).into(),
+        );
         let modes: Vec<SharedString> = SYNC_MODES.iter().map(|(_, l)| (*l).into()).collect();
         ui.set_modes(ModelRc::new(VecModel::from(modes)));
         ui.on_key(|t, c, a, s, m| {
@@ -335,7 +339,7 @@ impl App {
         let opts = self.sync.opts.clone();
         let archives = &self.archives;
         let home = self.home.clone();
-        let font = self.settings.font_size.clamp(8, 40) as f32 * 0.88;
+        let font = self.settings.dialog_font_px();
         let Some(w) = self.sync.win.as_mut() else {
             return;
         };

@@ -630,7 +630,12 @@ test("archiveKindOf follows the Rust from_name rules", () => {
   assert.equal(lib.archiveKindOf("x.gz"), "gz");
   assert.equal(lib.archiveKindOf("x.7z"), "7z");
   assert.equal(lib.archiveKindOf("x.rar"), null);
-  assert.equal(lib.archiveKindOf("x.bz2"), null);
+  assert.equal(lib.archiveKindOf("x.bz2"), "bz2");
+  assert.equal(lib.archiveKindOf("x.tar.zst"), "tzst");
+  assert.equal(lib.archiveKindOf("x.zst"), "zst");
+  assert.equal(lib.archiveKindOf("lib.JAR"), "zip");
+  assert.equal(lib.archiveKindOf("Disc.iso"), "iso");
+  assert.equal(lib.archiveKindOf("report.docx"), null);
   assert.equal(lib.archiveKindOf("zip"), null);
 });
 
@@ -2173,12 +2178,13 @@ test("pack formats: names, suffixes and form checks", () => {
   assert.equal(lib.withPackFormat("/x/site.zip", "7z"), "/x/site.7z");
   assert.equal(lib.withPackFormat("/x/site.tar.gz", "tar"), "/x/site.tar");
   assert.equal(lib.withPackFormat("/x/site", "zip"), "/x/site.zip");
-  assert.equal(lib.packFormError({ target: "a.rar" }), "The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .gz or .7z.");
+  assert.equal(lib.packFormError({ target: "a.rar" }), "The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, .gz or .7z.");
   assert.equal(lib.packFormatOf("x.tar.xz"), "txz");
   assert.equal(lib.withPackFormat("/x/a.tar.bz2", "zip"), "/x/a.zip");
   assert.equal(lib.archiveKindOf("x.TBZ2"), "tbz2");
   assert.equal(lib.archiveKindOf("x.tar.xz"), "txz");
-  assert.equal(lib.archiveKindOf("x.xz"), null);
+  assert.equal(lib.archiveKindOf("x.xz"), "xz");
+  assert.equal(lib.packFormatOf("x.tzst"), "tzst");
   assert.equal(lib.packFormError({ target: "a.tar", encrypt: true, password: "x", repeat: "x" }), "Only ZIP archives can have a password.");
   assert.match(lib.packFormError({ target: "a.gz", sources: [f("a"), f("b")] }), /exactly one file/);
   assert.equal(lib.packFormError({ target: "a.gz", sources: [f("a")] }), null);

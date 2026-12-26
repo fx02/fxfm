@@ -274,7 +274,9 @@ export function displayName(entry) {
   return entry.isDir ? `[${entry.name}]` : entry.name;
 }
 
-const ARCHIVE_EXT = new Set(["zip", "tar", "tgz", "gz", "7z", "bz2", "xz", "rar", "tbz2", "txz"]);
+const ARCHIVE_EXT = new Set([
+  "zip", "tar", "tgz", "gz", "7z", "bz2", "xz", "rar", "tbz2", "txz", "iso", "zst", "tzst", "jar", "apk", "whl",
+]);
 const MEDIA_EXT = new Set(["mp4", "mkv", "mov", "avi", "webm", "mp3", "flac", "wav", "m4a", "ogg", "aac"]);
 
 /** Which icon a file gets: "arc" | "med" | "" (colors come from the file-type rules). */
@@ -1647,16 +1649,27 @@ export function keyRows(commands, keymap) {
   return commands.map((c) => ({ id: c.id, label: `${c.menu} › ${c.title}`, keys: keys.get(c.id).sort() }));
 }
 
+/** Names opened as zip archives, as Rust `ZIP_SUFFIXES`. */
+const ZIP_SUFFIXES = [
+  ".zip", ".jar", ".war", ".ear", ".apk", ".aab", ".ipa", ".xpi", ".whl", ".nupkg", ".vsix", ".cbz",
+];
+
 /** Archive kind by file name, same rules as Rust `ArchiveKind::from_name`; null when unsupported. */
 export function archiveKindOf(name) {
   const n = name.toLowerCase();
   if (n.endsWith(".tar.gz") || n.endsWith(".tgz")) return "tgz";
   if (n.endsWith(".tar.bz2") || n.endsWith(".tbz2") || n.endsWith(".tbz")) return "tbz2";
+  if (n.endsWith(".tb2")) return "tbz2";
   if (n.endsWith(".tar.xz") || n.endsWith(".txz")) return "txz";
+  if (n.endsWith(".tar.zst") || n.endsWith(".tzst")) return "tzst";
   if (n.endsWith(".gz")) return "gz";
+  if (n.endsWith(".bz2")) return "bz2";
+  if (n.endsWith(".xz")) return "xz";
+  if (n.endsWith(".zst")) return "zst";
   if (n.endsWith(".tar")) return "tar";
-  if (n.endsWith(".zip")) return "zip";
+  if (ZIP_SUFFIXES.some((s) => n.endsWith(s))) return "zip";
   if (n.endsWith(".7z")) return "7z";
+  if (n.endsWith(".iso")) return "iso";
   return null;
 }
 
@@ -2507,6 +2520,7 @@ export const PACK_FORMATS = [
   ["tgz", "TAR.GZ", ".tar.gz"],
   ["tbz2", "TAR.BZ2", ".tar.bz2"],
   ["txz", "TAR.XZ", ".tar.xz"],
+  ["tzst", "TAR.ZST", ".tar.zst"],
   ["gz", "GZ (one file)", ".gz"],
   ["7z", "7Z", ".7z"],
 ];
@@ -2519,6 +2533,8 @@ const PACK_SUFFIXES = [
   [".tbz", "tbz2"],
   [".tar.xz", "txz"],
   [".txz", "txz"],
+  [".tar.zst", "tzst"],
+  [".tzst", "tzst"],
   [".tar", "tar"],
   [".zip", "zip"],
   [".gz", "gz"],
@@ -2566,7 +2582,7 @@ export function packCursor(target) {
 export function packFormError({ target, encrypt, password, repeat, sources = null }) {
   if (!target.trim()) return "Enter the archive name.";
   const format = packFormatOf(target.trim());
-  if (!format) return "The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .gz or .7z.";
+  if (!format) return "The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, .gz or .7z.";
   if (encrypt && format !== "zip") return "Only ZIP archives can have a password.";
   if (format === "gz" && sources && (sources.length !== 1 || sources[0].isDir)) {
     return "A .gz file holds exactly one file; choose another format.";

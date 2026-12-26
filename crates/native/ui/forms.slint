@@ -2,10 +2,51 @@
 // Configuration > Keyboard. Rust (hotcfg.rs, kbcfg.rs) holds their state; this draws it and
 // reports input.
 
-import { LineEdit, CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
-import { Theme, DlgBtn, Radio, Combo, Check } from "common.slint";
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme, DlgBtn, Radio, Combo, Check, TipBox, Field } from "common.slint";
 
 /// A row of the directory menu list: `depth` levels in; a submenu shows bold.
+/// A list row's mouse reordering: press a row, move past 4 px, release over another row.
+export struct DragState {
+    from: int,
+    over: int,
+    active: bool,
+}
+
+/// The TouchArea of one row of a reorderable list (shared `state` per list).
+component RowDrag inherits TouchArea {
+    in-out property <DragState> state;
+    in property <int> index;
+    in property <int> rows;
+    in property <length> row-h;
+    callback dropped(int, int);
+    clicked => {
+        if (!root.state.active) { root.clicked-row(); }
+        root.state.active = false;
+    }
+    callback clicked-row();
+    pointer-event(e) => {
+        if (e.button != PointerEventButton.left) { return; }
+        if (e.kind == PointerEventKind.down) {
+            root.state = { from: root.index, over: -1, active: false };
+        } else if (e.kind == PointerEventKind.up) {
+            if (root.state.active && root.state.over >= 0 && root.state.over != root.state.from) {
+                root.dropped(root.state.from, root.state.over);
+            }
+            root.state.from = -1;
+            root.state.over = -1;
+        }
+    }
+    moved => {
+        if (self.pressed && root.state.from == root.index) {
+            if (abs(self.mouse-y - self.pressed-y) > 4px) { root.state.active = true; }
+            if (root.state.active) {
+                root.state.over = max(0, min(root.rows - 1, root.index + floor(self.mouse-y / root.row-h)));
+            }
+        }
+    }
+}
+
 export struct HotRow {
     text: string,
     depth: int,
@@ -33,6 +74,9 @@ export component HotlistDialog inherits Rectangle {
     callback key(string, bool, bool, bool, bool, bool) -> bool;
     callback select(int);
     callback double(int);
+    /// Row `from` was dragged onto row `to` (mouse reordering).
+    callback row-drop(int, int);
+    property <DragState> drag;
     /// "add", "submenu", "delete", "title", "ok", "cancel", "help", "up", "down", "browse".
     callback button(string);
     callback cmd-edited(string);
@@ -86,8 +130,8 @@ export component HotlistDialog inherits Rectangle {
                         HorizontalLayout {
                             spacing: 6px;
                             Text { text: "Directory menu:"; color: Theme.text; vertical-alignment: center; }
-                            DlgBtn { label: "↑"; clicked => { root.button("up"); } }
-                            DlgBtn { label: "↓"; clicked => { root.button("down"); } }
+                            DlgBtn { label: "↑"; tip: "Move the item up"; clicked => { root.button("up"); } }
+                            DlgBtn { label: "↓"; tip: "Move the item down"; clicked => { root.button("down"); } }
                             Text { text: root.info.count; color: Theme.text; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; }
                         }
                         Rectangle {
@@ -113,9 +157,18 @@ export component HotlistDialog inherits Rectangle {
                                         font-weight: r.submenu ? 700 : 400;
                                         vertical-alignment: center;
                                     }
-                                    TouchArea {
-                                        clicked => { hl.focus(); root.select(i); }
+                                    if root.drag.active && i == root.drag.over: Rectangle {
+                                        border-width: 1px;
+                                        border-color: Theme.text;
+                                    }
+                                    RowDrag {
+                                        state <=> root.drag;
+                                        index: i;
+                                        rows: root.info.rows.length;
+                                        row-h: root.rh;
+                                        clicked-row => { hl.focus(); root.select(i); }
                                         double-clicked => { root.double(i); }
+                                        dropped(a, b) => { hl.focus(); root.row-drop(a, b); }
                                     }
                                 }
                             }
@@ -123,17 +176,17 @@ export component HotlistDialog inherits Rectangle {
                         HorizontalLayout {
                             spacing: 6px;
                             Text { text: "Command:"; color: Theme.text; vertical-alignment: center; min-width: 8 * root.font; }
-                            LineEdit {
+                            Field {
                                 enabled: root.info.item;
                                 text <=> root.cmd;
                                 edited(t) => { root.cmd-edited(t); }
                             }
-                            DlgBtn { label: "…"; clicked => { root.button("browse"); } }
+                            DlgBtn { label: "…"; tip: "Choose a folder"; clicked => { root.button("browse"); } }
                         }
                         HorizontalLayout {
                             spacing: 6px;
                             Text { text: "Target path:"; color: Theme.text; vertical-alignment: center; min-width: 8 * root.font; }
-                            LineEdit {
+                            Field {
                                 enabled: root.info.item;
                                 text <=> root.target;
                                 edited(t) => { root.target-edited(t); }
@@ -146,7 +199,7 @@ export component HotlistDialog inherits Rectangle {
                                 checked <=> root.hide-on;
                                 toggled => { root.hide-changed(); }
                             }
-                            LineEdit {
+                            Field {
                                 width: 3 * root.font;
                                 text <=> root.hide-char;
                                 edited => { root.hide-changed(); }
@@ -320,7 +373,10 @@ export component KeyboardDialog inherits Rectangle {
                                         text: "×";
                                         color: Theme.text;
                                         vertical-alignment: center;
-                                        TouchArea { clicked => { root.remove(k.combo); } }
+                                        TouchArea {
+                                            clicked => { root.remove(k.combo); }
+                                            Tooltip { TipBox { text: "Remove " + k.label; } }
+                                        }
                                     }
                                 }
                             }
@@ -436,6 +492,15 @@ export struct OptInfo {
     app-path: string,
     fonts: [string],
     family: int,
+    main-family: int,
+    dialog-family: int,
+    /// The chosen families' names ("" = the system font), for the previews.
+    list-name: string,
+    main-name: string,
+    dialog-name: string,
+    /// Sizes used while a size field is empty (auto).
+    main-auto: float,
+    dialog-auto: float,
     icon-names: [string],
     icons: int,
     folder-names: [string],
@@ -488,6 +553,47 @@ component OptSection inherits VerticalLayout {
     @children
 }
 
+/// One font of Options → Fonts (TC's Configuration → Font): family, size and a preview.
+component FontPick inherits VerticalLayout {
+    in property <string> title;
+    in property <[string]> fonts;
+    in property <int> index;
+    in property <string> name;
+    in-out property <string> size;
+    in property <float> auto;
+    in property <length> font;
+    callback selected(int);
+    spacing: 4px;
+    padding-bottom: 6px;
+    Text { text: root.title; color: Theme.text; font-weight: 700; }
+    HorizontalLayout {
+        spacing: 6px;
+        Combo {
+            model: root.fonts;
+            index: root.index;
+            selected => { root.selected(self.current-index); }
+        }
+        Text { text: "Size:"; color: Theme.text; vertical-alignment: center; }
+        Field { text <=> root.size; width: 5 * root.font; input-type: number; placeholder-text: "auto"; horizontal-stretch: 0; }
+    }
+    Rectangle {
+        background: Theme.field;
+        border-width: 1px;
+        border-color: Theme.border;
+        height: pv.preferred-height + 10px;
+        pv := Text {
+            x: 6px;
+            width: parent.width - 12px;
+            text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz čćđšž ČĆĐŠŽ 0123456789";
+            font-family: root.name;
+            font-size: (root.size.is-float() && root.size.to-float() >= 8 ? min(root.size.to-float(), 40) : root.auto) * 1px;
+            color: Theme.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}
+
 component OptCheck inherits Check {
     in property <string> id;
     callback set(string, int);
@@ -499,6 +605,8 @@ export component OptionsDialog inherits Rectangle {
     in property <length> font;
     in-out property <string> term;
     in-out property <string> font-size;
+    in-out property <string> main-size;
+    in-out property <string> dialog-size;
     in property <ColorInfo> colors;
     in property <OptSearch> search;
     in-out property <string> s-gz;
@@ -518,6 +626,9 @@ export component OptionsDialog inherits Rectangle {
     callback types-button(string);
     callback types-select(int);
     callback types-double(int);
+    /// Rule `from` dragged onto rule `to`.
+    callback types-drop(int, int);
+    property <DragState> types-drag;
     /// "color", "ok", "cancel".
     callback rule-button(string);
     public function focus-it() {
@@ -594,7 +705,7 @@ export component OptionsDialog inherits Rectangle {
                                     checked: root.info.editor == 1;
                                     clicked => { root.set("editor", 1); }
                                 }
-                                LineEdit { read-only: true; text: root.info.app-path; }
+                                Field { read-only: true; text: root.info.app-path; }
                                 DlgBtn { label: "Choose…"; clicked => { root.button("choose"); } }
                             }
                             HorizontalLayout {
@@ -604,10 +715,58 @@ export component OptionsDialog inherits Rectangle {
                                     checked: root.info.editor == 2;
                                     clicked => { root.set("editor", 2); }
                                 }
-                                LineEdit {
+                                Field {
                                     placeholder-text: "nano";
                                     text <=> root.term;
                                     edited => { root.set("editor", 2); }
+                                }
+                            }
+                        }
+                        OptSection {
+                            title: "Fonts";
+                            FontPick {
+                                title: "File list font";
+                                fonts: root.info.fonts;
+                                index: root.info.family;
+                                name: root.info.list-name;
+                                size <=> root.font-size;
+                                auto: 17;
+                                font: root.font;
+                                selected(i) => { root.set("family", i); }
+                            }
+                            FontPick {
+                                title: "Main window font";
+                                fonts: root.info.fonts;
+                                index: root.info.main-family;
+                                name: root.info.main-name;
+                                size <=> root.main-size;
+                                auto: root.info.main-auto;
+                                font: root.font;
+                                selected(i) => { root.set("main-family", i); }
+                            }
+                            FontPick {
+                                title: "Dialog box font";
+                                fonts: root.info.fonts;
+                                index: root.info.dialog-family;
+                                name: root.info.dialog-name;
+                                size <=> root.dialog-size;
+                                auto: root.info.dialog-auto;
+                                font: root.font;
+                                selected(i) => { root.set("dialog-family", i); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                DlgBtn {
+                                    label: "Install font file…";
+                                    tip: "Copies a .ttf, .otf or .ttc file into your fonts folder";
+                                    clicked => { root.set("install-font", 0); }
+                                }
+                                Text {
+                                    text: "An installed font can be chosen after restarting fxfm.";
+                                    color: Theme.border;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
                                 }
                             }
                         }
@@ -676,21 +835,6 @@ export component OptionsDialog inherits Rectangle {
                         }
                         OptSection {
                             title: "View";
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Text { text: "Font:"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
-                                Combo {
-                                    model: root.info.fonts;
-                                    index: root.info.family;
-                                    selected => { root.set("family", self.current-index); }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Text { text: "Font size (12–24):"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
-                                LineEdit { text <=> root.font-size; width: 5 * root.font; input-type: number; }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: "Icons:"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
@@ -772,7 +916,7 @@ export component OptionsDialog inherits Rectangle {
                             for x[i] in root.search.excludes: HorizontalLayout {
                                 spacing: 8px;
                                 Text { text: x; color: Theme.text; overflow: elide; vertical-alignment: center; }
-                                DlgBtn { label: "Remove"; clicked => { root.button("s-unex:" + i); } }
+                                DlgBtn { label: "Remove"; tip: "Remove " + x; clicked => { root.button("s-unex:" + i); } }
                             }
                             HorizontalLayout {
                                 alignment: start;
@@ -789,7 +933,7 @@ export component OptionsDialog inherits Rectangle {
                                 spacing: 6px;
                                 alignment: start;
                                 Text { text: "Skip tar.gz/gz larger than"; color: Theme.text; vertical-alignment: center; }
-                                LineEdit { width: 70px; text <=> root.s-gz; }
+                                Field { width: 70px; text <=> root.s-gz; }
                                 Text { text: "MB"; color: Theme.text; vertical-alignment: center; }
                             }
                             OptCheck {
@@ -802,14 +946,14 @@ export component OptionsDialog inherits Rectangle {
                                 spacing: 6px;
                                 alignment: start;
                                 Text { text: "Refresh network volumes every"; color: Theme.text; vertical-alignment: center; }
-                                LineEdit { width: 60px; text <=> root.s-hours; }
+                                Field { width: 60px; text <=> root.s-hours; }
                                 Text { text: "hours (0 = only by hand)"; color: Theme.text; vertical-alignment: center; }
                             }
                             HorizontalLayout {
                                 spacing: 6px;
                                 alignment: start;
                                 Text { text: "Free the index memory"; color: Theme.text; vertical-alignment: center; }
-                                LineEdit { width: 60px; text <=> root.s-unload; }
+                                Field { width: 60px; text <=> root.s-unload; }
                                 Text { text: "seconds after Find files closes (0 = keep it loaded)"; color: Theme.text; vertical-alignment: center; }
                             }
                             Text { text: "The index is read from disk again when Find files opens; changes made meanwhile are caught up."; color: Theme.border; wrap: word-wrap; }
@@ -852,7 +996,8 @@ export component OptionsDialog inherits Rectangle {
             y: max(10px, (parent.height - tbox.height) / 3);
             width: tbox.width;
             height: tbox.height;
-            capture-key-pressed(e) => {
+            // After the focused child: Space on a button reached with Tab presses it.
+            key-pressed(e) => {
                 if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
                     return accept;
                 }
@@ -899,9 +1044,18 @@ export component OptionsDialog inherits Rectangle {
                                             overflow: elide;
                                             vertical-alignment: center;
                                         }
-                                        TouchArea {
-                                            clicked => { tfs.focus(); root.types-select(i); }
+                                        if root.types-drag.active && i == root.types-drag.over: Rectangle {
+                                            border-width: 1px;
+                                            border-color: Theme.text;
+                                        }
+                                        RowDrag {
+                                            state <=> root.types-drag;
+                                            index: i;
+                                            rows: root.types.rows.length;
+                                            row-h: root.font * 1.5;
+                                            clicked-row => { tfs.focus(); root.types-select(i); }
                                             double-clicked => { root.types-double(i); }
+                                            dropped(a, b) => { tfs.focus(); root.types-drop(a, b); }
                                         }
                                     }
                                 }
@@ -912,8 +1066,8 @@ export component OptionsDialog inherits Rectangle {
                             DlgBtn { label: "Add…"; clicked => { root.types-button("add"); } }
                             DlgBtn { label: "Edit…"; clicked => { root.types-button("edit"); } }
                             DlgBtn { label: "Delete"; clicked => { root.types-button("delete"); } }
-                            DlgBtn { label: "Move up"; clicked => { root.types-button("up"); } }
-                            DlgBtn { label: "Move down"; clicked => { root.types-button("down"); } }
+                            DlgBtn { label: "Move up"; tip: "Move the rule (keys, or drag it)"; clicked => { root.types-button("up"); } }
+                            DlgBtn { label: "Move down"; tip: "Move the rule (keys, or drag it)"; clicked => { root.types-button("down"); } }
                             Rectangle { vertical-stretch: 1; }
                             DlgBtn { label: "OK"; focused: true; clicked => { root.types-button("ok"); } }
                             DlgBtn { label: "Cancel"; clicked => { root.types-button("cancel"); } }
@@ -952,7 +1106,7 @@ export component OptionsDialog inherits Rectangle {
                     spacing: 8px;
                     Text { text: root.rule.title; color: Theme.text; font-weight: 700; }
                     Text { text: "File types (masks):"; color: Theme.text; }
-                    rme := LineEdit { text <=> root.rule-masks; }
+                    rme := Field { text <=> root.rule-masks; }
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
@@ -1028,7 +1182,7 @@ export component PackDialog inherits Rectangle {
                 spacing: 8px;
                 Text { text: "Pack files"; color: Theme.text; font-weight: 700; }
                 Text { text: root.info.text; color: Theme.text; wrap: word-wrap; }
-                pte := LineEdit {
+                pte := Field {
                     text <=> root.target;
                     edited => { root.set("target", 0); }
                 }
@@ -1051,12 +1205,12 @@ export component PackDialog inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         Text { text: "Password"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
-                        LineEdit { input-type: password; text <=> root.pw; }
+                        Field { input-type: password; text <=> root.pw; }
                     }
                     HorizontalLayout {
                         spacing: 6px;
                         Text { text: "Repeat password"; color: Theme.text; vertical-alignment: center; width: root.label-w; }
-                        LineEdit { input-type: password; text <=> root.pw2; }
+                        Field { input-type: password; text <=> root.pw2; }
                     }
                     HorizontalLayout {
                         spacing: 6px;
@@ -1138,16 +1292,16 @@ export component SecretDialog inherits Rectangle {
                 Text { text: root.info.title; color: Theme.text; font-weight: 700; }
                 if root.info.retry != "": Text { text: root.info.retry; color: Theme.error; wrap: word-wrap; }
                 Text { text: root.info.labels.length > 0 ? root.info.labels[0] : ""; color: Theme.text; wrap: word-wrap; }
-                f0 := LineEdit { input-type: password; text <=> root.pw0; }
+                f0 := Field { input-type: password; text <=> root.pw0; }
                 if root.info.labels.length > 1: VerticalLayout {
                     spacing: 8px;
                     Text { text: root.info.labels[1]; color: Theme.text; wrap: word-wrap; }
-                    LineEdit { input-type: password; text <=> root.pw1; }
+                    Field { input-type: password; text <=> root.pw1; }
                 }
                 if root.info.labels.length > 2: VerticalLayout {
                     spacing: 8px;
                     Text { text: root.info.labels[2]; color: Theme.text; wrap: word-wrap; }
-                    LineEdit { input-type: password; text <=> root.pw2; }
+                    Field { input-type: password; text <=> root.pw2; }
                 }
                 if root.info.check != "": Check {
                     text: root.info.check;
@@ -1187,6 +1341,7 @@ export struct SrvCfgInfo {
 /// A title-bar button of an in-window dialog (− □ ×); not in the Tab order.
 component WinCtl inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
     callback clicked();
     width: 20px;
     height: 18px;
@@ -1209,7 +1364,10 @@ component WinCtl inherits Rectangle {
         commands: "M2.5 0.5h7v7M0.5 2.5h7v7h-7z";
         stroke: Theme.text; stroke-width: 1px;
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        if root.tip != "": Tooltip { TipBox { text: root.tip; } }
+    }
 }
 
 export component ServersDialog inherits Rectangle {
@@ -1218,6 +1376,9 @@ export component ServersDialog inherits Rectangle {
     /// A key before the focused control sees it; `on-list`: the list has the focus.
     callback key(string, bool, bool, bool, bool, bool) -> bool;
     callback pick(int, bool);
+    /// Row `from` dragged onto row `to` (onto a group: into it).
+    callback row-drop(int, int);
+    property <DragState> drag;
     callback button(string);
     /// The size or the maximized state changed (to keep for the next Ctrl+F).
     callback layout-done();
@@ -1234,12 +1395,21 @@ export component ServersDialog inherits Rectangle {
     property <length> cur-h: root.maxed ? root.height : min(max(root.win-h, root.min-h), root.height - 20px);
     /// Wider/taller by `w`, `h` from the current size, the top-left corner staying put.
     function grow(w: length, h: length) {
-        let nw = max(root.min-w, root.cur-w + w);
-        let nh = max(root.min-h, root.cur-h + h);
+        let nw = max(root.min-w, min(root.width - 20px, root.cur-w + w));
+        let nh = max(root.min-h, min(root.height - 20px, root.cur-h + h));
         root.dx += (nw - root.cur-w) / 2;
         root.dy += (nh - root.cur-h) / 2;
         root.win-w = nw;
         root.win-h = nh;
+        root.keep-inside();
+    }
+    /// The offset from the centre, held to what keeps the box inside the window (a drag past
+    /// an edge must not pile up an offset the box cannot show).
+    function keep-inside() {
+        let mx = max(0px, (root.width - root.cur-w) / 2);
+        let my = max(0px, (root.height - root.cur-h) / 2);
+        root.dx = max(-mx, min(mx, root.dx));
+        root.dy = max(-my, min(my, root.dy));
     }
     public function focus-list() {
         sl.focus();
@@ -1288,6 +1458,7 @@ export component ServersDialog inherits Rectangle {
                             if (self.pressed && !root.maxed) {
                                 root.dx += self.mouse-x - self.pressed-x;
                                 root.dy += self.mouse-y - self.pressed-y;
+                                root.keep-inside();
                             }
                         }
                         double-clicked => {
@@ -1301,6 +1472,7 @@ export component ServersDialog inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         WinCtl {
                             text: "−";
+                            tip: "Normal size";
                             clicked => {
                                 if (root.maxed) {
                                     root.maxed = false;
@@ -1315,6 +1487,7 @@ export component ServersDialog inherits Rectangle {
                         }
                         WinCtl {
                             shape: root.maxed ? 2 : 1;
+                            tip: root.maxed ? "Restore" : "Maximize";
                             clicked => {
                                 root.maxed = !root.maxed;
                                 root.layout-done();
@@ -1322,6 +1495,7 @@ export component ServersDialog inherits Rectangle {
                         }
                         WinCtl {
                             text: "×";
+                            tip: "Close";
                             clicked => { root.button("cancel"); }
                         }
                     }
@@ -1363,11 +1537,20 @@ export component ServersDialog inherits Rectangle {
                                         font-weight: r.folder ? 700 : 400;
                                         vertical-alignment: center;
                                     }
-                                    TouchArea {
+                                    if root.drag.active && i == root.drag.over: Rectangle {
+                                        border-width: 1px;
+                                        border-color: Theme.text;
+                                    }
+                                    RowDrag {
                                         x: 20px + r.depth * 16px;
                                         width: parent.width - self.x;
-                                        clicked => { sl.focus(); root.pick(i, false); }
+                                        state <=> root.drag;
+                                        index: i;
+                                        rows: root.info.rows.length;
+                                        row-h: root.rh;
+                                        clicked-row => { sl.focus(); root.pick(i, false); }
                                         double-clicked => { root.pick(i, true); }
+                                        dropped(a, b) => { sl.focus(); root.row-drop(a, b); }
                                     }
                                 }
                             }
@@ -1518,7 +1701,7 @@ export component ServerForm inherits Rectangle {
                 padding: 12px;
                 spacing: 6px;
                 Text { text: "Edit connection"; color: Theme.text; font-weight: 700; }
-                FormRow { label: "Name:"; label-w: root.lw; fname := LineEdit { text <=> root.name; } }
+                FormRow { label: "Name:"; label-w: root.lw; fname := Field { text <=> root.name; } }
                 FormRow {
                     label: "Protocol:";
                     label-w: root.lw;
@@ -1531,16 +1714,16 @@ export component ServerForm inherits Rectangle {
                 FormRow {
                     label: "Host:";
                     label-w: root.lw;
-                    LineEdit { text <=> root.host; }
+                    Field { text <=> root.host; }
                     if root.info.smb: DlgBtn { label: "Browse…"; clicked => { root.set("browse", 0); } }
                 }
-                FormRow { label: "Port:"; label-w: root.lw; LineEdit { text <=> root.port; input-type: number; } }
-                FormRow { label: "User:"; label-w: root.lw; LineEdit { text <=> root.user; placeholder-text: root.info.user-placeholder; } }
+                FormRow { label: "Port:"; label-w: root.lw; Field { text <=> root.port; input-type: number; } }
+                FormRow { label: "User:"; label-w: root.lw; Field { text <=> root.user; placeholder-text: root.info.user-placeholder; } }
                 if root.info.smb: FormRow {
                     label: "Share:";
                     label-w: root.lw;
-                    LineEdit { text <=> root.share; }
-                    DlgBtn { label: "Shares…"; clicked => { root.set("shares", 0); } }
+                    Field { text <=> root.share; }
+                    DlgBtn { label: "Shares…"; tip: "List the shares of the server for this user"; clicked => { root.set("shares", 0); } }
                 }
                 if root.info.smb: FormRow {
                     label: "";
@@ -1563,9 +1746,9 @@ export component ServerForm inherits Rectangle {
                 if root.info.key-row: FormRow {
                     label: "Key file:";
                     label-w: root.lw;
-                    LineEdit { text <=> root.key-path; }
+                    Field { text <=> root.key-path; }
                     DlgBtn { label: "Choose…"; clicked => { root.set("choose-key", 0); } }
-                    DlgBtn { label: "Import…"; clicked => { root.set("import-key", 0); } }
+                    DlgBtn { label: "Import…"; tip: "Copy the key into fxfm's data folder (keys/), readable only by you"; clicked => { root.set("import-key", 0); } }
                 }
                 if root.info.save-row: FormRow {
                     label: "";
@@ -1575,18 +1758,18 @@ export component ServerForm inherits Rectangle {
                         on: root.info.save;
                         toggled => { root.set("save", self.checked ? 1 : 0); }
                     }
-                    LineEdit {
+                    Field {
                         input-type: password;
                         text <=> root.secret;
                         enabled: root.info.save;
                         placeholder-text: root.info.secret-placeholder;
                     }
                 }
-                FormRow { label: root.info.remote-label; label-w: root.lw; LineEdit { text <=> root.remote; } }
+                FormRow { label: root.info.remote-label; label-w: root.lw; Field { text <=> root.remote; } }
                 if root.info.local-row: FormRow {
                     label: "Local dir:";
                     label-w: root.lw;
-                    LineEdit { text <=> root.local; }
+                    Field { text <=> root.local; }
                     DlgBtn { label: "Choose…"; clicked => { root.set("choose-local", 0); } }
                 }
                 if root.info.ssh: FormRow {

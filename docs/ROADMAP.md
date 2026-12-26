@@ -1,6 +1,10 @@
 # fxfm roadmap
 
 ## Next
+- **Options as pages, as in TC's Configuration** (owner's request, 2026-12-26; for 0.1.43): a tree of
+  pages on the left (Layout, Display, Fonts, Colors, Icons, Operations, Editor/Viewer, Keys,
+  Search…) and only the chosen page on the right, instead of one long scrolling page.
+
 From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 - Folder tabs per panel.
 - Thumbnails.
@@ -9,7 +13,6 @@ From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
 From the native UI critique (docs/superpowers/critique/2026-12-18-native-ui/UI_CRITIQUE_REPORT.md), not started:
 - Run a command by name: `cm_` commands on the command line and a command browser (TC `cm_CommandBrowser`).
 - Compare in the "File exists" question (TC: More options → Compare).
-- Native build: archives on a server open as a tracked local copy, as in the webview.
 
 ## Right-click menu
 - Open with, Quick Look and Show in Finder work on local files only (an archive or server item would first need a temporary copy).
@@ -51,7 +54,8 @@ From the native UI critique (docs/superpowers/critique/2026-12-18-native-ui/UI_C
 - Drag out starts a GTK drag from the page's mouse press; on Wayland a drag without a fresh event may not start.
 
 ## Done
-- **Native build polish** (2026-12-19): Tab reaches the buttons and radio buttons of the large forms, with a focus ring (Space presses the focused button, Enter still runs the default one); tooltips for cut-off names in the panels and full paths in Find files; Find files columns resizable by the header edges and hideable by a right click on the header (kept in the session); Ctrl+F moves by its title, resizes by its edges, maximizes (double click on the title or the button) and keeps its size; F3 shows PDF pages, drawn as they scroll into view (macOS); Outline and Emoji icon styles.
+- **More archive formats** (2026-12-24): `.tar.zst` / `.tzst` (read, write, Alt+F5 TAR.ZST), one compressed file in `.bz2`, `.xz` or `.zst` (read, new content), zip package names (`.jar`, `.war`, `.ear`, `.apk`, `.aab`, `.ipa`, `.xpi`, `.whl`, `.nupkg`, `.vsix`, `.cbz`) open as zip, zip entries compressed with bzip2, LZMA, XZ, Zstandard or PPMd are read, Ctrl+PgDn recognizes zstd, lone bzip2 and lone xz files by content, and an archive whose extension names another format (a gzipped tar named `.tar`) opens as its content.
+- **Native build polish** (2026-12-19): Tab reaches the buttons and radio buttons of the large forms, with a focus ring (Space presses the focused button, Enter still runs the default one); tooltips for cut-off names in the panels and full paths in Find files; Find files columns resizable by the header edges and hideable by a right click on the header (kept in the session); Ctrl+F moves by its title, resizes by its edges, maximizes (double click on the title or the button) and keeps its size; F3 shows PDF pages, drawn as they scroll into view (macOS); Outline and Emoji icon styles; archives on a server open as a tracked local copy (changes offered for upload back, the panel's drive button and Disconnect still count it as the server).
 - **Search index out of memory when unused** (2026-12-04): the index is loaded when Find files opens and freed N seconds after it closes (Options → Search, default 5 s, 0 = always loaded; macOS). Idle fxfm (2.8M entries) drops from ~370 MB to ~180 MB in total; its own process from ~235 MB to ~45 MB.
 - **Automatic refresh** (2026-12-04): each panel's local folder is watched (FSEvents / inotify); changes made by other programs appear without Ctrl+R.
 - **Sorting as in TC** (2026-12-03): Show menu and Ctrl+F3…F7 sort each panel by name, extension, date/time, size or not at all, Reverse order turns it round; sort tabs above the list; kept per panel in the session.

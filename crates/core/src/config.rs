@@ -232,6 +232,14 @@ pub struct Settings {
     /// Font of the panel lists and status lines: a font family ("" = the system font). A
     /// fixed-pitch one (default Menlo) keeps names, sizes and dates in straight columns.
     pub font_family: String,
+    /// Font of the main window's bars (drive bar, paths, sort tabs, F-key bar, command line):
+    /// a family ("" = the system font) and a size in points (0 = 88 % of the list font).
+    pub main_font_family: String,
+    pub main_font_size: u32,
+    /// Font of the dialogs and the tool windows (Find, Synchronize, the viewer's bars); 0 =
+    /// the main window font's size.
+    pub dialog_font_family: String,
+    pub dialog_font_size: u32,
     pub fda_hint_shown: bool,
     /// The first-run warning about keys macOS takes for itself was shown.
     pub conflict_hint_shown: bool,
@@ -320,6 +328,34 @@ impl Default for SearchSettings {
     }
 }
 
+/// Font sizes fxfm accepts, in points.
+pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 8..=40;
+
+impl Settings {
+    /// The file list font size in points.
+    pub fn list_font_px(&self) -> f32 {
+        self.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()) as f32
+    }
+    /// The main window font size in points (88 % of the list font when not set).
+    pub fn main_font_px(&self) -> f32 {
+        if self.main_font_size == 0 {
+            (self.list_font_px() * 0.88).round()
+        } else {
+            self.main_font_size
+                .clamp(*FONT_SIZES.start(), *FONT_SIZES.end()) as f32
+        }
+    }
+    /// The dialog font size in points (the main window font's when not set).
+    pub fn dialog_font_px(&self) -> f32 {
+        if self.dialog_font_size == 0 {
+            self.main_font_px()
+        } else {
+            self.dialog_font_size
+                .clamp(*FONT_SIZES.start(), *FONT_SIZES.end()) as f32
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -333,6 +369,10 @@ impl Default for Settings {
             show_fkey_bar: true,
             font_size: 17,
             font_family: "Menlo".into(),
+            main_font_family: String::new(),
+            main_font_size: 0,
+            dialog_font_family: String::new(),
+            dialog_font_size: 0,
             fda_hint_shown: false,
             conflict_hint_shown: false,
             audio_output: None,
@@ -447,6 +487,13 @@ mod tests {
     #[test]
     fn old_settings_without_search_load() {
         let s: Settings = serde_json::from_str(r#"{"fontSize": 14}"#).unwrap();
+        assert_eq!((s.main_font_px(), s.dialog_font_px()), (12.0, 12.0));
+        let t: Settings = serde_json::from_str(
+            r#"{"fontSize": 14, "mainFontSize": 15, "dialogFontSize": 99, "dialogFontFamily": "Arial"}"#,
+        )
+        .unwrap();
+        assert_eq!((t.main_font_px(), t.dialog_font_px()), (15.0, 40.0));
+        assert_eq!(t.dialog_font_family, "Arial");
         assert_eq!(s.search, SearchSettings::default());
         let p: Settings = serde_json::from_str(r#"{"search": {"index": true}}"#).unwrap();
         assert_eq!(p.search.index, Some(true));

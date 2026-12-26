@@ -53,7 +53,8 @@ impl App {
     /// folder or home. On a mounted share: unmounts it.
     pub(crate) fn disconnect_active(&mut self) {
         let loc = self.panel_ref(self.active).location.clone();
-        let Some(r) = parse_remote(&loc) else {
+        // Inside the copy of a server archive counts as being on that server.
+        let Some(server) = self.server_of(&loc) else {
             let share = remote::smb_shares(&self.state)
                 .into_iter()
                 .find(|s| s.mount.as_deref().is_some_and(|m| inside(&loc, m)));
@@ -68,21 +69,21 @@ impl App {
             return;
         };
         let local = remote::servers_load(&self.state)
-            .find_by_name(&r.server)
+            .find_by_name(&server)
             .and_then(|e| e.local_dir.clone());
+        // Taken before the disconnect: it deletes the copies the panels may be inside.
         let affected: Vec<usize> = (0..2)
-            .filter(|&i| {
-                parse_remote(&self.panel_ref(i).location).is_some_and(|p| p.server == r.server)
-            })
+            .filter(|&i| self.server_of(&self.panel_ref(i).location).as_deref() == Some(&server))
             .collect();
         // A job still running on it may report this name as lost: that is no news to the user.
-        self.closed_on_purpose.insert(r.server.clone());
-        remote::disconnect(&self.state, &r.server);
+        self.closed_on_purpose.insert(server.clone());
+        remote::disconnect(&self.state, &server);
+        self.forget_archives(&server);
         let to = local.unwrap_or_else(|| self.home.clone());
         for i in affected {
             self.go(i, &to, None);
         }
-        self.show_message(format!("Disconnected from {}", r.server));
+        self.show_message(format!("Disconnected from {server}"));
     }
 
     /// At start: mounts the saved SMB shares marked "Connect at startup" (saved passwords only,
@@ -152,11 +153,12 @@ impl App {
                 app.closed_on_purpose.insert(name.clone());
                 let affected: Vec<usize> = (0..2)
                     .filter(|&i| {
-                        parse_remote(&app.panel_ref(i).location).is_some_and(|p| p.server == name)
+                        app.server_of(&app.panel_ref(i).location).as_deref() == Some(&name)
                     })
                     .collect();
                 // Also removes the temporary copies of its files.
                 remote::disconnect(&app.state, &name);
+                app.forget_archives(&name);
                 let home = app.home.clone();
                 for i in affected {
                     app.go(i, &home, None);
@@ -280,11 +282,6 @@ pub(crate) const NETWORK_WAIT: std::time::Duration = std::time::Duration::from_s
 /// The Network busy note closes through this pseudo job id.
 const NETWORK: u64 = u64::MAX - 9;
 
-/// Button values for picking one of up to 12 rows.
-const INDEX: [&str; 13] = [
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
-];
-
 impl App {
     /// The drive list: the volumes and the saved SMB shares (mounted or not).
     pub(crate) fn drives(&self) -> Vec<fxfm_ui_model::servers::Drive> {
@@ -395,9 +392,14 @@ impl App {
         }
         let mut buttons: Vec<Btn> = hosts
             .iter()
-            .take(12)
+            .take(crate::dialog::ROWS.len())
             .enumerate()
-            .map(|(k, h)| Btn::new(&fxfm_ui_model::servers::smb_host_label(h), Some(INDEX[k])))
+            .map(|(k, h)| {
+                Btn::new(
+                    &fxfm_ui_model::servers::smb_host_label(h),
+                    Some(crate::dialog::ROWS[k]),
+                )
+            })
             .collect();
         buttons.push(Btn::new("Cancel", None));
         let spec = Spec::new(
@@ -405,8 +407,15 @@ impl App {
             vec!["Computers sharing files on the local network:".into()],
             buttons,
         );
+        let spec = Spec {
+            choice: true,
+            ..spec
+        };
         self.ask(spec, move |app, a| {
-            let Some(k) = a.value.and_then(|v| INDEX.iter().position(|x| *x == v)) else {
+            let Some(k) = a
+                .value
+                .and_then(|v| crate::dialog::ROWS.iter().position(|x| *x == v))
+            else {
                 return;
             };
             app.network_host(i, hosts[k].clone());
@@ -440,7 +449,7 @@ impl App {
         }
         let mut buttons: Vec<Btn> = saved
             .iter()
-            .take(12)
+            .take(crate::dialog::ROWS.len() - 1)
             .enumerate()
             .map(|(k, e)| {
                 let label = if !e.share.is_empty() && e.share != e.name {
@@ -448,21 +457,29 @@ impl App {
                 } else {
                     e.name.clone()
                 };
-                Btn::new(&label, Some(INDEX[k]))
+                Btn::new(&label, Some(crate::dialog::ROWS[k]))
             })
             .collect();
-        buttons.push(Btn::new("New share…", Some("12")));
+        let new_share = crate::dialog::ROWS[buttons.len()];
+        buttons.push(Btn::new("New share…", Some(new_share)));
         buttons.push(Btn::new("Cancel", None));
         let spec = Spec::new(
             "Network",
             vec![format!("Saved shares on {}:", h.name)],
             buttons,
         );
+        let spec = Spec {
+            choice: true,
+            ..spec
+        };
         self.ask(spec, move |app, a| {
-            let Some(k) = a.value.and_then(|v| INDEX.iter().position(|x| *x == v)) else {
+            let Some(k) = a
+                .value
+                .and_then(|v| crate::dialog::ROWS.iter().position(|x| *x == v))
+            else {
                 return;
             };
-            if k < saved.len().min(12) {
+            if k < saved.len().min(crate::dialog::ROWS.len() - 1) {
                 let req = ConnectRequest {
                     server: Some(saved[k].name.clone()),
                     ..Default::default()

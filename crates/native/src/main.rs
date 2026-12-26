@@ -9,6 +9,7 @@ mod dialog;
 mod dnd;
 mod fields;
 mod find;
+mod fontcheck;
 mod hotcfg;
 mod hotlist;
 mod kbcfg;
@@ -73,7 +74,24 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     let state = Arc::new(AppState::load());
     let ui = MainWindow::new()?;
+    // Wayland's app id and X11's WM_CLASS: the docks match the windows to fxfm.desktop.
+    #[cfg(target_os = "linux")]
+    let _ = slint::set_xdg_app_id("fxfm");
     physical::start();
+    // The backend's GTK and GIO calls need GTK and its event handling (no GTK main loop here).
+    #[cfg(target_os = "linux")]
+    let _gtk_pump = {
+        if let Err(e) = fxfm_backend::gtkloop::init() {
+            eprintln!("fxfm-native: GTK could not be initialised: {e}");
+        }
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(20),
+            fxfm_backend::gtkloop::pump,
+        );
+        timer
+    };
     state.host.set(Arc::new(NativeHost));
     volwatch::start(state.clone(), state.home.clone());
     app::App::start(state.clone(), &ui);

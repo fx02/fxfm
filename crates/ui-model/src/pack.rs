@@ -33,17 +33,18 @@ pub fn pack_archive_name(entries: &[PackSource], folder_path: &str, ext: &str) -
 }
 
 /// Pack formats: (id, label, extension). Only ZIP can be encrypted; GZ holds one file.
-pub const PACK_FORMATS: [(&str, &str, &str); 7] = [
+pub const PACK_FORMATS: [(&str, &str, &str); 8] = [
     ("zip", "ZIP", ".zip"),
     ("tar", "TAR", ".tar"),
     ("tgz", "TAR.GZ", ".tar.gz"),
     ("tbz2", "TAR.BZ2", ".tar.bz2"),
     ("txz", "TAR.XZ", ".tar.xz"),
+    ("tzst", "TAR.ZST", ".tar.zst"),
     ("gz", "GZ (one file)", ".gz"),
     ("7z", "7Z", ".7z"),
 ];
 
-const PACK_SUFFIXES: [(&str, &str); 11] = [
+const PACK_SUFFIXES: [(&str, &str); 13] = [
     (".tar.gz", "tgz"),
     (".tgz", "tgz"),
     (".tar.bz2", "tbz2"),
@@ -51,6 +52,8 @@ const PACK_SUFFIXES: [(&str, &str); 11] = [
     (".tbz", "tbz2"),
     (".tar.xz", "txz"),
     (".txz", "txz"),
+    (".tar.zst", "tzst"),
+    (".tzst", "tzst"),
     (".tar", "tar"),
     (".zip", "zip"),
     (".gz", "gz"),
@@ -133,7 +136,7 @@ pub fn pack_form_error(f: &PackForm) -> Option<&'static str> {
     }
     let Some(format) = pack_format_of(target) else {
         return Some(
-            "The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .gz or .7z.",
+            "The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, .gz or .7z.",
         );
     };
     if f.encrypt && format != "zip" {
@@ -317,7 +320,7 @@ mod tests {
         };
         assert_eq!(
             pack_form_error(&t("a.rar")),
-            Some("The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .gz or .7z.")
+            Some("The name must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .tar.zst, .gz or .7z.")
         );
         let tar = PackForm {
             encrypt: true,

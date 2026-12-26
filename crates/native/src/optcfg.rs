@@ -43,17 +43,84 @@ fn menu_items() -> impl Iterator<Item = (&'static str, &'static str)> {
     CONTEXT_ITEMS.iter().flatten().copied()
 }
 
-/// The font list: the system font, the saved family, then the fixed-pitch ones.
-fn font_list(saved: &str, fixed: Vec<String>) -> Vec<String> {
+/// The font list: the system font (""), then every installed family, plus any saved family
+/// that is not installed (so a choice is never silently lost).
+fn font_list(
+    saved: &[&str],
+    installed: Vec<String>,
+    drawable: impl Fn(&str) -> bool,
+) -> Vec<String> {
     let mut v = vec![String::new()];
-    if !saved.is_empty() {
-        v.push(saved.to_string());
+    v.extend(installed.into_iter().filter(|f| drawable(f)));
+    for f in saved {
+        if !f.is_empty() && drawable(f) && !v.iter().any(|x| x == f) {
+            v.push(f.to_string());
+        }
     }
-    v.extend(fixed.into_iter().filter(|f| f != saved));
     v
 }
 
+/// A size field's text: empty for 0 (auto).
+fn size_text(n: u32) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        n.to_string()
+    }
+}
+
+/// A size field's value: 0 (auto) when empty, None when it is not a number.
+fn size_value(t: &str) -> Option<u32> {
+    let t = t.trim();
+    if t.is_empty() {
+        return Some(0);
+    }
+    t.parse::<u32>().ok().map(|n| {
+        n.clamp(
+            *fxfm_core::config::FONT_SIZES.start(),
+            *fxfm_core::config::FONT_SIZES.end(),
+        )
+    })
+}
+
+fn font_index(fonts: &[String], family: &str) -> i32 {
+    fonts.iter().position(|f| f == family).unwrap_or(0) as i32
+}
+
+/// The sizes an empty main or dialog size field stands for, from the sizes typed so far.
+fn auto_sizes(w: &Settings, ui: &crate::MainWindow) -> (f32, f32) {
+    let mut s = w.clone();
+    if let Some(n) = size_value(&ui.get_opt_font_size()).filter(|n| *n > 0) {
+        s.font_size = n;
+    }
+    s.main_font_size = size_value(&ui.get_opt_main_size()).unwrap_or(0);
+    s.dialog_font_size = 0;
+    (s.main_font_px(), s.main_font_px())
+}
+
 impl App {
+    /// Install font file…: copies a font into the user's fonts folder.
+    fn opt_install_font(&mut self) {
+        let start = std::env::var("HOME")
+            .map(|h| format!("{h}/Downloads"))
+            .unwrap_or_default();
+        crate::pickers::file(&start, |app, path| {
+            let Some(dir) = fxfm_backend::fonts::user_font_dir() else {
+                return app.message("Install font", "No home folder.");
+            };
+            match fxfm_backend::fonts::install_font(std::path::Path::new(&path), &dir) {
+                Ok(dest) => app.message(
+                    "Install font",
+                    &format!(
+                        "Installed {}. Restart fxfm to choose it under Fonts.",
+                        dest.display()
+                    ),
+                ),
+                Err(e) => app.message("Install font", &e),
+            }
+        });
+    }
+
     pub(crate) fn configure_options(&mut self) {
         let work = self.settings.clone();
         let (editor, app_path, term) = match &work.editor {
@@ -64,8 +131,18 @@ impl App {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_opt_term(term.into());
             ui.set_opt_font_size(work.font_size.to_string().into());
+            ui.set_opt_main_size(size_text(work.main_font_size).into());
+            ui.set_opt_dialog_size(size_text(work.dialog_font_size).into());
         }
-        let fonts = font_list(&work.font_family, fxfm_backend::fonts::fixed_fonts());
+        let fonts = font_list(
+            &[
+                &work.font_family,
+                &work.main_font_family,
+                &work.dialog_font_family,
+            ],
+            fxfm_backend::fonts::all_fonts(),
+            crate::fontcheck::drawable,
+        );
         self.optcfg = Some(OptEdit {
             work,
             editor,
@@ -122,6 +199,9 @@ impl App {
             "editor" => o.editor = n,
             "storage" => o.storage = n.clamp(0, 1),
             "family" => w.font_family = o.fonts.get(i).cloned().unwrap_or_default(),
+            "main-family" => w.main_font_family = o.fonts.get(i).cloned().unwrap_or_default(),
+            "dialog-family" => w.dialog_font_family = o.fonts.get(i).cloned().unwrap_or_default(),
+            "install-font" => self.opt_install_font(),
             "icons" => w.icons = ICON_STYLES.get(i).map_or("finder", |s| s.0).to_string(),
             "folder" => {
                 w.folder_icon = match FOLDER_ICONS.get(i) {
@@ -203,9 +283,25 @@ impl App {
             2 => EditorConfig::Terminal { command: term },
             _ => EditorConfig::System,
         };
-        if let Ok(size) = ui.get_opt_font_size().trim().parse::<u32>() {
-            work.font_size = size.clamp(12, 24);
+        match size_value(&ui.get_opt_font_size()) {
+            Some(0) => work.font_size = Settings::default().font_size,
+            Some(n) => work.font_size = n,
+            None => return self.message("Options", "Enter the file list font size (8–40)."),
         }
+        let Some(main) = size_value(&ui.get_opt_main_size()) else {
+            return self.message(
+                "Options",
+                "Enter the main window font size (8–40), or leave it empty.",
+            );
+        };
+        let Some(dialog) = size_value(&ui.get_opt_dialog_size()) else {
+            return self.message(
+                "Options",
+                "Enter the dialog font size (8–40), or leave it empty.",
+            );
+        };
+        work.main_font_size = main;
+        work.dialog_font_size = dialog;
         match api::save_settings(&self.state, work.clone()) {
             Ok(_) => {
                 self.settings = work;
@@ -296,16 +392,19 @@ impl App {
             app_path: o.app_path.as_str().into(),
             fonts: strings(o.fonts.iter().map(|f| {
                 if f.is_empty() {
-                    "System (proportional)".to_string()
+                    "System".to_string()
                 } else {
                     f.clone()
                 }
             })),
-            family: o
-                .fonts
-                .iter()
-                .position(|f| *f == w.font_family)
-                .unwrap_or(0) as i32,
+            family: font_index(&o.fonts, &w.font_family),
+            main_family: font_index(&o.fonts, &w.main_font_family),
+            dialog_family: font_index(&o.fonts, &w.dialog_font_family),
+            list_name: w.font_family.as_str().into(),
+            main_name: w.main_font_family.as_str().into(),
+            dialog_name: w.dialog_font_family.as_str().into(),
+            main_auto: auto_sizes(w, &ui).0,
+            dialog_auto: auto_sizes(w, &ui).1,
             icon_names: strings(ICON_STYLES.iter().map(|s| s.1.to_string())),
             icons: ICON_STYLES.iter().position(|s| s.0 == style).unwrap_or(0) as i32,
             folder_names: strings(FOLDER_ICONS.iter().map(|s| s.1.to_string())),
@@ -341,9 +440,31 @@ mod tests {
 
     #[test]
     fn font_list_starts_with_the_system_font_and_keeps_the_saved_one() {
-        let l = font_list("Monaco", vec!["Menlo".into(), "Monaco".into()]);
-        assert_eq!(l, vec!["", "Monaco", "Menlo"]);
-        assert_eq!(font_list("", vec!["Menlo".into()]), vec!["", "Menlo"]);
+        let all = |_: &str| true;
+        let l = font_list(&["Monaco"], vec!["Menlo".into(), "Monaco".into()], all);
+        assert_eq!(l, vec!["", "Menlo", "Monaco"]);
+        assert_eq!(
+            font_list(&[""], vec!["Menlo".into()], all),
+            vec!["", "Menlo"]
+        );
+        assert_eq!(
+            font_list(&["Gone", ""], vec!["Arial".into()], all),
+            vec!["", "Arial", "Gone"]
+        );
+        // A family the renderer cannot draw is left out, installed or saved.
+        let no_bitmap = |f: &str| f != "Bitmap";
+        assert_eq!(
+            font_list(
+                &["Bitmap"],
+                vec!["Bitmap".into(), "Menlo".into()],
+                no_bitmap
+            ),
+            vec!["", "Menlo"]
+        );
+        assert_eq!(size_value(""), Some(0));
+        assert_eq!(size_value(" 99 "), Some(40));
+        assert_eq!(size_value("x"), None);
+        assert_eq!(size_text(0), "");
     }
 
     #[test]

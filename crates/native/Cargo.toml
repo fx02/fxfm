@@ -1,6 +1,6 @@
 [package]
 name = "fxfm-native"
-version = "0.1.40"
+version = "0.1.42"
 edition = "2021"
 description = "fxfm without a webview: the native (Slint) shell, in progress"
 license = "MIT"
@@ -19,7 +19,9 @@ zeroize = "1"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "image-default-formats", "backend-winit", "renderer-software", "raw-window-handle-06", "unstable-winit-030"] }
 raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png"] }
+fontique = "0.12"
+skrifa = "0.44"
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 
 [build-dependencies]
 slint-build = "1.19"
@@ -27,7 +29,7 @@ slint-build = "1.19"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2", "NSColor", "NSColorPanel", "NSColorSpace", "NSPanel", "NSWindow", "NSResponder"] }
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2", "NSColor", "NSColorPanel", "NSColorSpace", "NSPanel", "NSWindow", "NSResponder", "NSScreen"] }
 # File and folder pickers (already in the tree through tauri-plugin-dialog).
 rfd = { version = "0.17", default-features = false }
 

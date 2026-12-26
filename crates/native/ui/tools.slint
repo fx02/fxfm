@@ -1,7 +1,7 @@
 // Phase 8 windows inside the main window (crates/native/src/tools.rs).
 
-import { LineEdit, ScrollView } from "std-widgets.slint";
-import { Theme, DlgBtn, Check, Combo } from "common.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme, DlgBtn, Check, Combo, Field } from "common.slint";
 
 export struct OpRow {
     what: string,
@@ -152,7 +152,7 @@ export component ChmodDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "Octal:"; color: Theme.text; vertical-alignment: center; }
-                    oe := LineEdit {
+                    oe := Field {
                         width: 90px;
                         text <=> root.octal;
                         edited(t) => { root.edited(t); }
@@ -296,13 +296,13 @@ export component MultiRenameDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "Name:"; color: Theme.text; vertical-alignment: center; }
-                    ne := LineEdit {
+                    ne := Field {
                         enabled: !root.info.from-file;
                         text <=> root.name;
                         edited => { root.changed(); }
                     }
                     Text { text: "Ext:"; color: Theme.text; vertical-alignment: center; }
-                    LineEdit {
+                    Field {
                         width: 110px;
                         enabled: !root.info.from-file;
                         text <=> root.ext;
@@ -310,6 +310,7 @@ export component MultiRenameDialog inherits Rectangle {
                     }
                     DlgBtn {
                         label: root.info.from-file ? "Use masks" : "Names from file…";
+                        tip: root.info.from-file ? "" : "A text file with one new name per line, in the order of the list";
                         clicked => { root.act("file"); }
                     }
                 }
@@ -318,9 +319,9 @@ export component MultiRenameDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "Search:"; color: Theme.text; vertical-alignment: center; }
-                    LineEdit { text <=> root.search; edited => { root.changed(); } }
+                    Field { text <=> root.search; edited => { root.changed(); } }
                     Text { text: "Replace:"; color: Theme.text; vertical-alignment: center; }
-                    LineEdit { text <=> root.replace; edited => { root.changed(); } }
+                    Field { text <=> root.replace; edited => { root.changed(); } }
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -338,11 +339,11 @@ export component MultiRenameDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text { text: "Counter [C] start:"; color: Theme.text; vertical-alignment: center; }
-                    LineEdit { width: 60px; text <=> root.start; edited => { root.changed(); } }
+                    Field { width: 60px; text <=> root.start; edited => { root.changed(); } }
                     Text { text: "step:"; color: Theme.text; vertical-alignment: center; }
-                    LineEdit { width: 60px; text <=> root.step; edited => { root.changed(); } }
+                    Field { width: 60px; text <=> root.step; edited => { root.changed(); } }
                     Text { text: "digits:"; color: Theme.text; vertical-alignment: center; }
-                    LineEdit { width: 60px; text <=> root.digits; edited => { root.changed(); } }
+                    Field { width: 60px; text <=> root.digits; edited => { root.changed(); } }
                     Check { text: "per folder"; on: root.info.per-folder; toggled => { root.set("per-folder", self.checked ? 1 : 0); } }
                     Rectangle { }
                 }
@@ -383,7 +384,7 @@ export component MultiRenameDialog inherits Rectangle {
                 Text { text: root.info.status; color: root.info.status-bad ? Theme.error : Theme.text; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
-                    DlgBtn { label: "Undo last rename"; enabled: root.info.can-undo; clicked => { root.act("undo"); } }
+                    DlgBtn { label: "Undo last rename"; tip: "Gives the items of the last multi-rename their old names back"; enabled: root.info.can-undo; clicked => { root.act("undo"); } }
                     Rectangle { }
                     DlgBtn { label: "Start"; focused: true; enabled: root.info.can-start; clicked => { root.act("start"); } }
                     DlgBtn { label: "Close"; clicked => { root.act("close"); } }

@@ -11,6 +11,8 @@ pub mod editwatch;
 pub mod fonts;
 #[cfg(target_os = "macos")]
 pub mod fsevents;
+#[cfg(target_os = "linux")]
+pub mod gtkloop;
 pub mod host;
 pub mod icons;
 pub mod jobs;

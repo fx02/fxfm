@@ -128,15 +128,23 @@ pub fn archive_kind_of(name: &str) -> Option<&'static str> {
     let ends = |s: &[&str]| s.iter().any(|x| n.ends_with(x));
     Some(if ends(&[".tar.gz", ".tgz"]) {
         "tgz"
-    } else if ends(&[".tar.bz2", ".tbz2", ".tbz"]) {
+    } else if ends(&[".tar.bz2", ".tbz2", ".tbz", ".tb2"]) {
         "tbz2"
     } else if ends(&[".tar.xz", ".txz"]) {
         "txz"
+    } else if ends(&[".tar.zst", ".tzst"]) {
+        "tzst"
     } else if ends(&[".gz"]) {
         "gz"
+    } else if ends(&[".bz2"]) {
+        "bz2"
+    } else if ends(&[".xz"]) {
+        "xz"
+    } else if ends(&[".zst"]) {
+        "zst"
     } else if ends(&[".tar"]) {
         "tar"
-    } else if ends(&[".zip"]) {
+    } else if ends(ZIP_SUFFIXES) {
         "zip"
     } else if ends(&[".7z"]) {
         "7z"
@@ -146,6 +154,12 @@ pub fn archive_kind_of(name: &str) -> Option<&'static str> {
         return None;
     })
 }
+
+/// Names opened as zip archives, as the backend's `ZIP_SUFFIXES`.
+const ZIP_SUFFIXES: &[&str] = &[
+    ".zip", ".jar", ".war", ".ear", ".apk", ".aab", ".ipa", ".xpi", ".whl", ".nupkg", ".vsix",
+    ".cbz",
+];
 
 /// Files opened as archives by their content (Ctrl+PgDn), as the backend was told.
 static BY_CONTENT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -227,7 +241,12 @@ mod tests {
         assert_eq!(archive_kind_of("x.7z"), Some("7z"));
         assert_eq!(archive_kind_of("Disc.ISO"), Some("iso"));
         assert_eq!(archive_kind_of("x.rar"), None);
-        assert_eq!(archive_kind_of("x.bz2"), None);
+        assert_eq!(archive_kind_of("x.bz2"), Some("bz2"));
+        assert_eq!(archive_kind_of("x.tar.zst"), Some("tzst"));
+        assert_eq!(archive_kind_of("x.zst"), Some("zst"));
+        assert_eq!(archive_kind_of("x.xz"), Some("xz"));
+        assert_eq!(archive_kind_of("lib.JAR"), Some("zip"));
+        assert_eq!(archive_kind_of("report.docx"), None);
         assert_eq!(archive_kind_of("zip"), None);
     }
 

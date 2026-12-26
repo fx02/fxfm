@@ -352,6 +352,7 @@ impl App {
         let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let (location, name) = (s("location"), s("name"));
         let texts = edit_texts(&location, &name);
+        let server = fxfm_ui_model::location::parse_remote(&location).map(|r| r.server);
         self.ask(
             Spec::new("Edit", vec![texts.upload], yes_no()),
             move |app, a| {
@@ -359,16 +360,32 @@ impl App {
                     api::edit_confirm(&app.state, id, false);
                     return;
                 }
-                app.upload_back(id, name, texts.conflict, false);
+                app.upload_back(id, name, texts.conflict, server, false);
             },
         );
     }
 
-    fn upload_back(&mut self, id: u64, name: String, conflict: String, force: bool) {
+    fn upload_back(
+        &mut self,
+        id: u64,
+        name: String,
+        conflict: String,
+        server: Option<String>,
+        force: bool,
+    ) {
         match api::upload_back(&self.state, id, force) {
             Ok(job) => {
                 self.track_job(job, "upload", move |app, done| {
                     let ok = upload_succeeded(done);
+                    // The connection broke during the upload: offer to reconnect and retry.
+                    let lost = done
+                        .error
+                        .as_ref()
+                        .map(|e| e.to_string())
+                        .filter(|e| fxfm_ui_model::remote::connection_lost(e));
+                    if let (false, Some(why), Some(_)) = (ok, lost, server.as_ref()) {
+                        return app.offer_reconnect(id, name, conflict, server, force, why);
+                    }
                     api::edit_confirm(&app.state, id, ok);
                     if !ok {
                         let why = done
@@ -385,18 +402,60 @@ impl App {
                     Spec::new("Edit", vec![conflict.clone()], yes_no()),
                     move |app, a| {
                         if a.value.is_some() {
-                            app.upload_back(id, name, conflict, true);
+                            app.upload_back(id, name, conflict, server, true);
                         } else {
                             api::edit_confirm(&app.state, id, false);
                         }
                     },
                 );
             }
+            Err(e) if server.is_some() && e.starts_with("Not connected to ") => {
+                self.offer_reconnect(id, name, conflict, server, force, e);
+            }
             Err(e) => {
                 api::edit_confirm(&self.state, id, false);
                 self.message("Error", &format!("\"{name}\" was not uploaded: {e}"));
             }
         }
+    }
+
+    /// A server file whose connection is gone: Reconnect and upload, or Not now (the edit is
+    /// then dropped, as in the webview build).
+    fn offer_reconnect(
+        &mut self,
+        id: u64,
+        name: String,
+        conflict: String,
+        server: Option<String>,
+        force: bool,
+        why: String,
+    ) {
+        let Some(srv) = server.clone() else {
+            return;
+        };
+        self.ask(
+            Spec::new(
+                "Edit",
+                vec![format!("\"{name}\" was not uploaded: {why}")],
+                vec![
+                    Btn::new("Reconnect and upload", Some("yes")),
+                    Btn::new("Not now", None),
+                ],
+            ),
+            move |app, a| {
+                if a.value.is_none() {
+                    api::edit_confirm(&app.state, id, false);
+                    return;
+                }
+                app.connect_servers(vec![srv], move |app, ok| {
+                    if ok {
+                        app.upload_back(id, name, conflict, server, force);
+                    } else {
+                        api::edit_confirm(&app.state, id, false);
+                    }
+                });
+            },
+        );
     }
 
     /// At start: edited archive copies a previous session did not upload. Keep (default,

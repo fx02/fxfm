@@ -1,7 +1,6 @@
 //! Options > Colors (TC Configuration > Color) and the TC "Define colors by file type" dialog,
-//! as `ui/colors.js`. Nothing here saves: the Options dialog's OK does.
-//!
-//! Not yet: reordering rules by dragging them with the mouse (the keys and buttons do).
+//! as `ui/colors.js`. Nothing here saves: the Options dialog's OK does. Rules are reordered by
+//! the keys, the buttons or by dragging a rule with the mouse.
 
 use crate::app::App;
 use crate::keys::{self, SlintMods};
@@ -217,6 +216,17 @@ impl App {
             "ok" => self.types_close(true),
             "cancel" => self.types_close(false),
             _ => {}
+        }
+    }
+
+    /// Rule `from` dragged onto rule `to`: it takes that rule's place.
+    pub fn types_drop(&mut self, from: usize, to: usize) {
+        if let Some(t) = self.types_mut() {
+            if from < t.rules.len() && to < t.rules.len() {
+                let r = t.rules.remove(from);
+                t.rules.insert(to, r);
+                t.sel = Some(to);
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-import { ComboBox, CheckBox } from "std-widgets.slint";
+import { CheckBox, ScrollView } from "std-widgets.slint";
 // Colors and the dialog button shared by the main window and its dialogs.
 
 import { Palette } from "std-widgets.slint";
@@ -16,10 +16,24 @@ export global Theme {
     out property <color> error: Palette.color-scheme == ColorScheme.dark ? #ff6b6b : #c00000;
 }
 
+/// A hover tip's box (inside a `Tooltip`, the child of the `TouchArea` it explains).
+export component TipBox inherits Rectangle {
+    in property <string> text;
+    background: Theme.tip;
+    border-width: 1px;
+    border-color: Theme.border;
+    HorizontalLayout {
+        padding: 4px;
+        Text { text: root.text; color: Theme.text; }
+    }
+}
+
 /// A dialog button; `focused`: Enter presses it (the default). Tab reaches it (a focus ring
 /// shows) and Space presses it, as on macOS.
 export component DlgBtn inherits FocusScope {
     in property <string> label;
+    /// Hover tip (empty: none).
+    in property <string> tip;
     in property <bool> focused;
     callback clicked();
     // A click presses it without taking the focus (macOS buttons; the field keeps its keys).
@@ -49,7 +63,11 @@ export component DlgBtn inherits FocusScope {
         background: bta.pressed ? Theme.hover : (bta.has-hover ? Theme.field : Theme.chrome);
     }
     bt := Text { text: root.label; color: Theme.text; opacity: root.enabled ? 1 : 0.4; }
-    bta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    bta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+        if root.tip != "": Tooltip { TipBox { text: root.tip; } }
+    }
 }
 
 /// One choice of a group (Rust keeps which one is on). Tab reaches it, Space picks it.
@@ -90,12 +108,164 @@ export component Radio inherits FocusScope {
     TouchArea { clicked => { root.clicked(); } }
 }
 
-/// A ComboBox that keeps showing `index`. (A pick sets `current-index` directly, which drops a
-/// plain binding: a dialog opened again would show the old pick, not the saved value.)
-export component Combo inherits ComboBox {
+/// A drop-down list as in Total Commander: one highlight for the mouse and the keys (the row in
+/// the accent color with white letters), kept in view by the arrow keys even after the list was
+/// scrolled with the mouse. It keeps showing `index`: a pick sets `current-index`, and a dialog
+/// opened again shows the saved value, not the old pick.
+export component Combo inherits Rectangle {
+    in property <[string]> model;
     in property <int> index;
+    in property <bool> enabled: true;
+    in-out property <int> current-index;
+    out property <string> current-value: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
+    out property <bool> has-focus: fs.has-focus;
+    callback selected(current-value: string);
+
+    property <length> row-h: max(22px, label.preferred-height + 6px);
+    property <int> rows: min(12, root.model.length);
+
     init => { self.current-index = self.index; }
     changed index => { self.current-index = self.index; }
+
+    public function select(i: int) {
+        if !root.enabled || root.model.length == 0 { return; }
+        root.current-index = max(0, min(root.model.length - 1, i));
+        root.selected(root.current-value);
+    }
+
+    min-width: 160px;
+    min-height: root.row-h + 4px;
+    preferred-height: root.row-h + 4px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    forward-focus: fs;
+    background: root.enabled ? Theme.field : Theme.chrome;
+    border-width: 1px;
+    border-color: fs.has-focus ? Theme.active : Theme.border;
+    border-radius: 2px;
+    accessible-role: combobox;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-value: root.current-value;
+    accessible-action-expand => { popup.show(); }
+
+    label := Text {
+        x: 6px;
+        width: root.width - 28px;
+        height: root.height;
+        vertical-alignment: center;
+        text: root.current-value;
+        overflow: elide;
+        color: root.enabled ? Theme.text : Theme.border;
+        accessible-role: none;
+    }
+    Text {
+        x: root.width - 20px;
+        width: 14px;
+        height: root.height;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        text: "▾";
+        color: root.enabled ? Theme.text : Theme.border;
+        accessible-role: none;
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        TouchArea {
+            enabled: root.enabled;
+            clicked => { fs.focus(); popup.show(); }
+        }
+        key-pressed(event) => {
+            if event.text == Key.UpArrow && !event.modifiers.alt {
+                root.select(root.current-index - 1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow && event.modifiers.alt) || event.text == " " || event.text == Key.F4 {
+                popup.show();
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.select(root.current-index + 1);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height;
+        width: root.width;
+        height: root.rows * root.row-h + 2px;
+        close-policy: close-on-click-outside;
+        forward-focus: list-fs;
+
+        Rectangle {
+            background: Theme.field;
+            border-width: 1px;
+            border-color: Theme.border;
+        }
+        list-fs := FocusScope {
+            property <int> hi: root.current-index;
+            function show-hi() {
+                if self.hi * root.row-h < -sv.viewport-y {
+                    sv.viewport-y = -self.hi * root.row-h;
+                } else if (self.hi + 1) * root.row-h > -sv.viewport-y + sv.visible-height {
+                    sv.viewport-y = -((self.hi + 1) * root.row-h - sv.visible-height);
+                }
+            }
+            function move(i: int) {
+                self.hi = max(0, min(root.model.length - 1, i));
+                self.show-hi();
+            }
+            init => {
+                self.hi = root.current-index;
+                sv.viewport-y = -max(0, self.hi - root.rows / 2) * root.row-h;
+                self.show-hi();
+            }
+            key-pressed(event) => {
+                if event.text == Key.UpArrow { self.move(self.hi - 1); return accept; }
+                if event.text == Key.DownArrow { self.move(self.hi + 1); return accept; }
+                if event.text == Key.PageUp { self.move(self.hi - root.rows + 1); return accept; }
+                if event.text == Key.PageDown { self.move(self.hi + root.rows - 1); return accept; }
+                if event.text == Key.Home { self.move(0); return accept; }
+                if event.text == Key.End { self.move(root.model.length - 1); return accept; }
+                if event.text == Key.Return || event.text == " " {
+                    root.select(self.hi);
+                    popup.close();
+                    return accept;
+                }
+                if event.text == Key.Escape || event.text == Key.Tab { popup.close(); return accept; }
+                accept
+            }
+            sv := ScrollView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                VerticalLayout {
+                    alignment: start;
+                    for value[i] in root.model: Rectangle {
+                        height: root.row-h;
+                        background: i == list-fs.hi ? Theme.active : transparent;
+                        Text {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: value;
+                            overflow: elide;
+                            color: i == list-fs.hi ? #ffffff : Theme.text;
+                        }
+                        ta := TouchArea {
+                            changed has-hover => { if self.has-hover { list-fs.hi = i; } }
+                            clicked => { root.select(i); popup.close(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A CheckBox that keeps showing `on` (a click sets `checked` directly, as with Combo).
@@ -103,4 +273,92 @@ export component Check inherits CheckBox {
     in property <bool> on;
     init => { self.checked = self.on; }
     changed on => { self.checked = self.on; }
+}
+
+/// A text field drawn like Total Commander's: white box, thin border, the text inset from it,
+/// the selection in the accent color with white letters (std LineEdit's focus line and tight
+/// padding made a selected name hard to read).
+export component Field inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    in property <InputType> input-type <=> ti.input-type;
+    in property <bool> enabled <=> ti.enabled;
+    in property <bool> read-only <=> ti.read-only;
+    in property <length> font-size <=> ti.font-size;
+    in property <string> font-family <=> ti.font-family;
+    in property <string> placeholder-text;
+    out property <bool> has-focus: ti.has-focus;
+    callback accepted(text: string);
+    callback edited(text: string);
+    public function select-all() { ti.select-all(); }
+    public function clear-selection() { ti.clear-selection(); }
+    public function set-selection-offsets(anchor: int, focus: int) { ti.set-selection-offsets(anchor, focus); }
+
+    property <length> pad: 5px;
+    accessible-role: text-input;
+    accessible-enabled: root.enabled;
+    accessible-value <=> ti.text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-read-only: root.read-only;
+    accessible-action-set-value(v) => { ti.text = v; root.edited(v); }
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-width: 60px;
+    min-height: ti.preferred-height + 8px;
+    preferred-height: ti.preferred-height + 8px;
+    preferred-width: 160px;
+    forward-focus: ti;
+    background: root.enabled ? Theme.field : Theme.chrome;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.active : Theme.border;
+    border-radius: 2px;
+
+    Rectangle {
+        x: root.pad;
+        width: root.width - 2 * root.pad;
+        height: root.height;
+        clip: true;
+        Text {
+            width: 100%;
+            height: 100%;
+            vertical-alignment: center;
+            text: root.text == "" && ti.preedit-text == "" ? root.placeholder-text : "";
+            font-size: ti.font-size;
+            font-family: ti.font-family;
+            color: Theme.border;
+            accessible-role: none;
+        }
+        ContextMenuArea {
+            enabled: root.enabled;
+            Menu {
+                if !root.read-only: MenuItem { title: "Undo"; activated => { ti.undo(); } }
+                if !root.read-only: MenuItem { title: "Redo"; activated => { ti.redo(); } }
+                if !root.read-only: MenuSeparator { }
+                if !root.read-only: MenuItem { title: "Cut"; enabled: ti.has-selection && root.input-type != InputType.password; activated => { ti.cut(); } }
+                MenuItem { title: "Copy"; enabled: ti.has-selection && root.input-type != InputType.password; activated => { ti.copy(); } }
+                if !root.read-only: MenuItem { title: "Paste"; activated => { ti.paste(); } }
+                MenuItem { title: "Select All"; enabled: root.text != ""; activated => { ti.select-all(); } }
+            }
+            ti := TextInput {
+                property <length> scroll-x;
+                x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll-x));
+                width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                height: 100%;
+                vertical-alignment: center;
+                single-line: true;
+                color: root.enabled ? Theme.text : Theme.border;
+                selection-background-color: Theme.active;
+                selection-foreground-color: #ffffff;
+                accessible-role: none;
+                cursor-position-changed(pos) => {
+                    if pos.x + self.scroll-x < 0px {
+                        self.scroll-x = -pos.x;
+                    } else if pos.x + self.scroll-x > parent.width - self.text-cursor-width {
+                        self.scroll-x = parent.width - pos.x - self.text-cursor-width;
+                    }
+                }
+                accepted => { root.accepted(self.text); }
+                edited => { root.edited(self.text); }
+            }
+        }
+    }
 }

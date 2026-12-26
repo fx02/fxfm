@@ -18,7 +18,7 @@ pub fn build(kind: ArchiveKind, path: &Path, items: &[Item]) {
         ArchiveKind::Zip => make_zip(path, items),
         ArchiveKind::Tar => make_tar(path, items),
         ArchiveKind::TarGz => make_tgz(path, items),
-        k @ (ArchiveKind::TarBz2 | ArchiveKind::TarXz) => {
+        k @ (ArchiveKind::TarBz2 | ArchiveKind::TarXz | ArchiveKind::TarZst) => {
             let sink = super::TarSink::new(k, File::create(path).unwrap()).unwrap();
             tar_into(sink, items).finish().unwrap();
         }
@@ -26,6 +26,11 @@ pub fn build(kind: ArchiveKind, path: &Path, items: &[Item]) {
         ArchiveKind::Gz => {
             let (name, data) = items[0];
             make_gz(path, Some(name), data.unwrap_or_default());
+        }
+        k @ (ArchiveKind::Bz2 | ArchiveKind::Xz | ArchiveKind::Zst) => {
+            let mut sink = super::TarSink::new(k, File::create(path).unwrap()).unwrap();
+            sink.write_all(items[0].1.unwrap_or_default()).unwrap();
+            sink.finish().unwrap();
         }
         ArchiveKind::Iso => super::iso::testimg::make_iso(path, items),
     }
