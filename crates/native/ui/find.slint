@@ -31,6 +31,7 @@ export struct FindInfo {
     case-sensitive: bool,
     whole-words: bool,
     utf16: bool,
+    regex: bool,
     not-containing: bool,
     note: string,
     fda: bool,
@@ -115,7 +116,7 @@ export component FindWindow inherits Window {
     callback key(string, bool, bool, bool, bool) -> bool;
     /// The Name or Text field changed.
     callback edited();
-    /// "case", "words", "utf16", "not", "archives" (0/1), "scope" (0/1), "sort" (column).
+    /// "case", "words", "utf16", "regex", "not", "archives" (0/1), "scope" (0/1), "sort" (column).
     callback set(string, int);
     /// "index", "privacy", "feed", "close", "rebuild", "no-rebuild".
     callback act(string);
@@ -218,6 +219,7 @@ export component FindWindow inherits Window {
                 Check { text: "Case sensitive"; on: root.info.case-sensitive; toggled => { root.set("case", self.checked ? 1 : 0); } }
                 Check { text: "Whole words"; on: root.info.whole-words; toggled => { root.set("words", self.checked ? 1 : 0); } }
                 Check { text: "UTF-16"; on: root.info.utf16; toggled => { root.set("utf16", self.checked ? 1 : 0); } }
+                Check { text: "RegEx"; on: root.info.regex; toggled => { root.set("regex", self.checked ? 1 : 0); } }
                 Check { text: "NOT containing"; on: root.info.not-containing; toggled => { root.set("not", self.checked ? 1 : 0); } }
             }
             HorizontalLayout {

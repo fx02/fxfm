@@ -1,6 +1,6 @@
 [package]
 name = "fxfm-native"
-version = "0.1.42"
+version = "0.1.43"
 edition = "2021"
 description = "fxfm without a webview: the native (Slint) shell, in progress"
 license = "MIT"
@@ -21,7 +21,7 @@ raw-window-handle = "0.6"
 winit = { version = "0.30", default-features = false }
 fontique = "0.12"
 skrifa = "0.44"
-image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "webp", "tiff", "bmp"] }
 
 [build-dependencies]
 slint-build = "1.19"
@@ -39,3 +39,6 @@ gtk-sys = "0.18"
 gdk-sys = "0.18"
 glib-sys = "0.18"
 gobject-sys = "0.18"
+
+[dev-dependencies]
+tempfile = "3"

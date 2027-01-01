@@ -41,6 +41,7 @@ pub struct FindMemory {
     case_sensitive: bool,
     whole_words: bool,
     utf16: bool,
+    regex: bool,
     not_containing: bool,
 }
 
@@ -54,6 +55,7 @@ impl Default for FindMemory {
             case_sensitive: false,
             whole_words: false,
             utf16: false,
+            regex: false,
             not_containing: false,
         }
     }
@@ -272,6 +274,7 @@ impl App {
             case_sensitive: m.case_sensitive,
             whole_words: m.whole_words,
             utf16: m.utf16,
+            regex: m.regex,
             not_containing: m.not_containing,
             sel: -1,
             sort_col: -1,
@@ -625,6 +628,7 @@ impl App {
             case_sensitive: info.case_sensitive,
             whole_words: info.whole_words,
             utf16: info.utf16,
+            regex: info.regex,
             not_containing: info.not_containing,
             scope,
             location: w.under.clone(),
@@ -711,6 +715,7 @@ impl App {
             "case" => (info.case_sensitive, m.case_sensitive) = (on, on),
             "words" => (info.whole_words, m.whole_words) = (on, on),
             "utf16" => (info.utf16, m.utf16) = (on, on),
+            "regex" => (info.regex, m.regex) = (on, on),
             "not" => (info.not_containing, m.not_containing) = (on, on),
             "archives" => (info.archives, m.archives) = (on, on),
             "scope" => {
@@ -748,7 +753,7 @@ impl App {
         w.ui.set_info(info);
         let text = !w.ui.get_text().is_empty();
         let rerun = match what {
-            "case" | "words" | "utf16" | "not" => text,
+            "case" | "words" | "utf16" | "regex" | "not" => text,
             _ => true,
         };
         // Keep the typing in the Name field.

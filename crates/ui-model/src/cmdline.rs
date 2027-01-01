@@ -12,7 +12,14 @@ pub fn parse_cd(command: &str, home: &str) -> Option<String> {
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    let x = rest.trim();
+    let mut x = rest.trim();
+    // `cd "My Docs"` / `cd 'My Docs'`: one pair of matching quotes is not part of the name.
+    for q in ['"', '\''] {
+        if x.len() >= 2 && x.starts_with(q) && x.ends_with(q) {
+            x = &x[1..x.len() - 1];
+            break;
+        }
+    }
     if x.is_empty() {
         return None;
     }
@@ -26,6 +33,59 @@ pub fn parse_cd(command: &str, home: &str) -> Option<String> {
         return Some(format!("{}/{r}", home.trim_end_matches('/')));
     }
     Some(x.to_string())
+}
+
+/// What Enter on the command line does (TC): change the active panel's folder, run an
+/// internal command, or hand the text to the shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CmdAction {
+    /// `cd X`: the folder to open, relative paths and `..` resolved against the panel's.
+    Cd(String),
+    /// `cm_name`: the command id, lower case (TC's names are not case-sensitive).
+    Internal(String),
+    Shell,
+}
+
+/// Decides what the command line runs; `cwd` is the active panel's location.
+pub fn cmdline_action(command: &str, home: &str, cwd: &str) -> CmdAction {
+    let c = command.trim();
+    if c.len() > 3
+        && c.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("cm_"))
+        && !c.contains(char::is_whitespace)
+    {
+        return CmdAction::Internal(c.to_ascii_lowercase());
+    }
+    match parse_cd(c, home) {
+        Some(to) => CmdAction::Cd(join_location(cwd, &to)),
+        None => CmdAction::Shell,
+    }
+}
+
+/// `to` when absolute (or a server address), else `to` under `cwd`, with `.` and `..` folded.
+fn join_location(cwd: &str, to: &str) -> String {
+    if to.starts_with('/') || is_remote(to) {
+        return to.to_string();
+    }
+    // Keep a scheme's "scheme://host" prefix as it is; fold only the path after it.
+    let (prefix, path) = match cwd.find("://") {
+        Some(i) => {
+            let rest = &cwd[i + 3..];
+            let cut = i + 3 + rest.find('/').unwrap_or(rest.len());
+            cwd.split_at(cut)
+        }
+        None => ("", cwd),
+    };
+    let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    for seg in to.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    format!("{prefix}/{}", parts.join("/"))
 }
 
 /// A text field's selection; `backward` when the caret is at `start`. Offsets are in chars.
@@ -131,6 +191,62 @@ mod tests {
         assert_eq!(parse_cd("cd", home), None);
         assert_eq!(parse_cd("cd   ", home), None);
         assert_eq!(parse_cd("  cd\t/a b", home).as_deref(), Some("/a b"));
+    }
+
+    #[test]
+    fn cmdline_actions() {
+        let home = "/Users/me";
+        assert_eq!(
+            cmdline_action("cm_copy", home, "/a"),
+            CmdAction::Internal("cm_copy".into())
+        );
+        assert_eq!(
+            cmdline_action(" CM_View ", home, "/a"),
+            CmdAction::Internal("cm_view".into())
+        );
+        assert_eq!(cmdline_action("cm_", home, "/a"), CmdAction::Shell);
+        assert_eq!(cmdline_action("cm_copy x", home, "/a"), CmdAction::Shell);
+        assert_eq!(cmdline_action("ls -l", home, "/a"), CmdAction::Shell);
+        // Non-ASCII text must not cut a character in two.
+        assert_eq!(cmdline_action("šđ", home, "/a"), CmdAction::Shell);
+        assert_eq!(cmdline_action("😀x", home, "/a"), CmdAction::Shell);
+        assert_eq!(
+            cmdline_action("cd \"My Docs\"", home, "/a"),
+            CmdAction::Cd("/a/My Docs".into())
+        );
+        assert_eq!(
+            cmdline_action("cd 'x y'", home, "/a"),
+            CmdAction::Cd("/a/x y".into())
+        );
+        assert_eq!(cmdline_action("cd \"\"", home, "/a"), CmdAction::Shell);
+        assert_eq!(
+            cmdline_action("cd /tmp", home, "/a"),
+            CmdAction::Cd("/tmp".into())
+        );
+        assert_eq!(
+            cmdline_action("cd docs", home, "/a/b"),
+            CmdAction::Cd("/a/b/docs".into())
+        );
+        assert_eq!(
+            cmdline_action("cd ../c/./d", home, "/a/b"),
+            CmdAction::Cd("/a/c/d".into())
+        );
+        assert_eq!(
+            cmdline_action("cd ../../..", home, "/a"),
+            CmdAction::Cd("/".into())
+        );
+        assert_eq!(
+            cmdline_action("cd ~/x", home, "/a"),
+            CmdAction::Cd("/Users/me/x".into())
+        );
+        assert_eq!(
+            cmdline_action("cd ../y", home, "sftp://srv/home/u"),
+            CmdAction::Cd("sftp://srv/home/y".into())
+        );
+        assert_eq!(
+            cmdline_action("cd ..", home, "sftp://srv"),
+            CmdAction::Cd("sftp://srv/".into())
+        );
     }
 
     fn at(n: usize) -> Selection {

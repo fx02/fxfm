@@ -33,6 +33,20 @@ pub fn build(kind: ArchiveKind, path: &Path, items: &[Item]) {
             sink.finish().unwrap();
         }
         ArchiveKind::Iso => super::iso::testimg::make_iso(path, items),
+        ArchiveKind::Rar => unreachable!("RAR cannot be written; tests use testdata/rar"),
+        ArchiveKind::Cab => {
+            let mut b = cab::CabinetBuilder::new();
+            let folder = b.add_folder(cab::CompressionType::MsZip);
+            for (name, _) in items.iter().filter(|(_, c)| c.is_some()) {
+                folder.add_file(name.replace('/', "\\"));
+            }
+            let mut w = b.build(File::create(path).unwrap()).unwrap();
+            let mut files = items.iter().filter_map(|(_, c)| *c);
+            while let Some(mut f) = w.next_file().unwrap() {
+                f.write_all(files.next().unwrap()).unwrap();
+            }
+            w.finish().unwrap();
+        }
     }
 }
 

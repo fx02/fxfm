@@ -32,6 +32,8 @@ const MONO_FONT: &str = "monospace";
 /// One open viewer window.
 pub struct Viewer {
     id: u64,
+    /// The zoom remembered when the window opened (0: fit).
+    open_zoom: f32,
     ui: ViewerWindow,
     /// The file read (a copy for files in archives and on servers).
     local: PathBuf,
@@ -340,6 +342,91 @@ impl Viewer {
         });
     }
 
+    fn show_image(&mut self, mut info: ImageInfo, img: Result<slint::Image, String>) {
+        match img {
+            Ok(img) => {
+                let s = img.size();
+                info.width = Some(s.width);
+                info.height = Some(s.height);
+                self.ui.set_picture(img);
+                self.info.kind = 1;
+                self.set_status(image_status(&info, None));
+                let zoom = self.open_zoom;
+                if zoom > 0.0 {
+                    // Opened at the remembered zoom, but never larger than the screen.
+                    let fit = self.screen_fit().unwrap_or(zoom);
+                    self.set_zoom(zoom.min(fit));
+                }
+                self.start_gif();
+            }
+            Err(_) => {
+                self.info.kind = 3;
+                self.set_status(format!("{} · Cannot load image", self.shown));
+            }
+        }
+    }
+
+    /// Shows the picture at `zoom` (0: fitted into the window), keeping the point in the
+    /// middle of the view there, and grows the window (within the screen) to show it.
+    fn set_zoom(&mut self, zoom: f32) {
+        let s = self.ui.get_picture().size();
+        let z = self.ui.get_shown_zoom();
+        let (vw, vh) = (self.ui.get_img_view_w(), self.ui.get_img_view_h());
+        let (cw, ch) = (s.width as f32 * z, s.height as f32 * z);
+        // The middle of the view in picture terms (the picture is centred while it is
+        // smaller than the view); the UI keeps it there while the window grows.
+        let fx = (vw / 2.0 - self.ui.get_img_x() - ((vw - cw) / 2.0).max(0.0)) / cw.max(1.0);
+        let fy = (vh / 2.0 - self.ui.get_img_y() - ((vh - ch) / 2.0).max(0.0)) / ch.max(1.0);
+        self.ui.set_focus_x(fx.clamp(0.0, 1.0));
+        self.ui.set_focus_y(fy.clamp(0.0, 1.0));
+        self.ui.set_zoom(zoom);
+        if zoom > 0.0 {
+            self.grow_to_picture(zoom);
+        }
+    }
+
+    /// The zoom at which the whole picture fits on the window's screen.
+    fn screen_fit(&self) -> Option<f32> {
+        let w = self.ui.window();
+        let area = crate::app::work_area(w)?;
+        let (_, ww, wh) = crate::app::window_place(w)?;
+        let extra_w = ww as f32 - self.ui.get_img_view_w();
+        let extra_h = wh as f32 - self.ui.get_img_view_h() + crate::app::TITLE_BAR;
+        let s = self.ui.get_picture().size();
+        (s.width > 0 && s.height > 0).then(|| {
+            ((area.w as f32 - extra_w) / s.width as f32)
+                .min((area.h as f32 - extra_h) / s.height as f32)
+        })
+    }
+
+    /// Makes the window large enough for the picture at `zoom`, at most its screen, and
+    /// moves it back onto the screen when it grew past the edge. It never shrinks.
+    fn grow_to_picture(&self, zoom: f32) {
+        let w = self.ui.window();
+        let (Some(area), Some((pos, ww, wh))) =
+            (crate::app::work_area(w), crate::app::window_place(w))
+        else {
+            return;
+        };
+        let s = self.ui.get_picture().size();
+        let extra_w = ww - f64::from(self.ui.get_img_view_w());
+        let extra_h = wh - f64::from(self.ui.get_img_view_h());
+        let title = f64::from(crate::app::TITLE_BAR);
+        let need_w = f64::from(s.width) * f64::from(zoom) + extra_w;
+        let need_h = f64::from(s.height) * f64::from(zoom) + extra_h;
+        let nw = ww.max(need_w).min(area.w);
+        let nh = wh.max(need_h).min(area.h - title);
+        if nw > ww || nh > wh {
+            w.set_size(slint::LogicalSize::new(nw as f32, nh as f32));
+        }
+        if let Some((x, y)) = pos {
+            let (px, py) = crate::app::keep_on(&area, x, y, nw, nh, title);
+            if (px, py) != (x, y) {
+                crate::app::set_window_place(w, px, py);
+            }
+        }
+    }
+
     fn set_status(&mut self, s: String) {
         self.info.status = s.into();
         self.ui.set_info(self.info.clone());
@@ -402,7 +489,7 @@ impl Viewer {
                 modified,
                 ..
             }) => {
-                let mut info = ImageInfo {
+                let info = ImageInfo {
                     path: self.shown.clone(),
                     size: size.map(|s| s as f64),
                     // A copy was made just now: no creation date. An archive keeps the
@@ -415,21 +502,34 @@ impl Viewer {
                     },
                     ..Default::default()
                 };
-                match load_image(&self.local) {
-                    Ok(img) => {
-                        let s = img.size();
-                        info.width = Some(s.width);
-                        info.height = Some(s.height);
-                        self.ui.set_picture(img);
-                        self.info.kind = 1;
-                        self.set_status(image_status(&info, None));
-                        self.start_gif();
-                    }
-                    Err(_) => {
-                        self.info.kind = 3;
-                        self.set_status(format!("{} · Cannot load image", self.shown));
-                    }
+                let svg = self
+                    .local
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+                if svg {
+                    let img = slint::Image::load_from_path(&self.local)
+                        .map_err(|_| "cannot load".to_string());
+                    return self.show_image(info, img);
                 }
+                // Decoding a large photo takes seconds: off the UI thread.
+                self.set_status(format!("{} · Loading…", self.shown));
+                let (id, path, seq) = (self.id, self.local.clone(), self.load_seq);
+                std::thread::spawn(move || {
+                    let r = decode_image(&path);
+                    later(move |app| {
+                        let Some(v) = app.viewers.get(id).filter(|v| v.load_seq == seq) else {
+                            return;
+                        };
+                        let img = r.map(|(rgba, w, h)| {
+                            slint::Image::from_rgba8(
+                                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                    &rgba, w, h,
+                                ),
+                            )
+                        });
+                        v.show_image(info, img);
+                    });
+                });
             }
             Ok(ViewContent::Pdf) => {
                 self.info.kind = 2;
@@ -725,11 +825,25 @@ impl Viewer {
     }
 }
 
-/// The image at `path`; HEIC on macOS goes through `sips` (Slint does not read it).
-fn load_image(path: &Path) -> Result<slint::Image, String> {
+/// The RGBA pixels of the raster image at `path` (width, height); HEIC on macOS goes
+/// through `sips` first.
+fn decode_image(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
     let heic = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("heic"));
+    let decode = |p: &Path| {
+        // By content, not by extension: a JPEG named .png loads too.
+        image::ImageReader::open(p)
+            .and_then(|r| r.with_guessed_format())
+            .map_err(image::ImageError::IoError)
+            .and_then(|r| r.decode())
+            .map(|i| {
+                let i = i.to_rgba8();
+                let (w, h) = i.dimensions();
+                (i.into_raw(), w, h)
+            })
+            .map_err(|_| "cannot load".to_string())
+    };
     if cfg!(target_os = "macos") && heic {
         let tmp = std::env::temp_dir().join(format!(
             "fxfm-heic-{}-{}.png",
@@ -748,14 +862,44 @@ fn load_image(path: &Path) -> Result<slint::Image, String> {
             .status()
             .is_ok_and(|s| s.success());
         let img = if ok {
-            slint::Image::load_from_path(&tmp).map_err(|_| "cannot load".to_string())
+            decode(&tmp)
         } else {
             Err("cannot convert".to_string())
         };
         let _ = std::fs::remove_file(&tmp);
         return img;
     }
-    slint::Image::load_from_path(path).map_err(|_| "cannot load".to_string())
+    decode(path)
+}
+
+/// Zoom steps of + and −, as image viewers go.
+const ZOOM_STEPS: [f32; 17] = [
+    0.05, 0.1, 0.15, 0.2, 0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0,
+];
+
+/// The next zoom step above (or below) `now`.
+fn next_zoom(now: f32, up: bool) -> f32 {
+    if up {
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|z| *z > now * 1.001)
+            .unwrap_or(ZOOM_STEPS[16])
+    } else {
+        ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|z| *z < now * 0.999)
+            .unwrap_or(ZOOM_STEPS[0])
+    }
+}
+
+/// The zoom remembered for pictures (0: fit into the window).
+fn saved_zoom(l: Option<&serde_json::Value>) -> f32 {
+    l.and_then(|l| l.get("zoom"))
+        .and_then(serde_json::Value::as_f64)
+        .map_or(0.0, |z| z.clamp(0.0, 8.0) as f32)
 }
 
 impl App {
@@ -854,12 +998,18 @@ impl App {
                 }
             });
         });
+        ui.on_image_cmd(move |c| {
+            let c = c.to_string();
+            later(move |app| app.viewer_image_cmd(id, &c));
+        });
+        crate::app::apply_window_geom(ui.window(), self.layouts.get("viewer"));
         ui.window().on_close_requested(move || {
             later(move |app| app.viewers.remove(id));
             slint::CloseRequestResponse::HideWindow
         });
         let v = Viewer {
             id,
+            open_zoom: saved_zoom(self.layouts.get("viewer")),
             ui,
             local: local.clone(),
             shown: path,
@@ -993,6 +1143,17 @@ impl App {
             }
             return true;
         }
+        if v.info.kind == 1 {
+            let cmd = match combo.as_str() {
+                "+" | "=" | "Shift+=" | "Cmd+=" | "Ctrl+=" | "Cmd++" | "Ctrl++" => "in",
+                "-" | "Cmd+-" | "Ctrl+-" => "out",
+                "0" | "Cmd+9" => "fit",
+                "1" | "Cmd+0" => "actual",
+                _ => return false,
+            };
+            self.viewer_image_cmd(id, cmd);
+            return true;
+        }
         if v.info.kind != 0 {
             return false;
         }
@@ -1010,6 +1171,67 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// The image bar's buttons and keys: zoom out / in, fit, 100 %, center the window,
+    /// save its place as where viewers open. A zoom chosen is remembered for the next
+    /// pictures.
+    pub(crate) fn viewer_image_cmd(&mut self, id: u64, cmd: &str) {
+        let Some(v) = self.viewers.get(id) else {
+            return;
+        };
+        let zoom = match cmd {
+            "in" => Some(next_zoom(v.ui.get_shown_zoom(), true)),
+            "out" => Some(next_zoom(v.ui.get_shown_zoom(), false)),
+            "fit" => Some(0.0),
+            "actual" => Some(1.0),
+            "center" => {
+                let w = v.ui.window();
+                if let (Some(a), Some((_, ww, wh))) =
+                    (crate::app::work_area(w), crate::app::window_place(w))
+                {
+                    let t = f64::from(crate::app::TITLE_BAR);
+                    let x = a.x + (a.w - ww).max(0.0) / 2.0;
+                    let y = a.y + t + (a.h - t - wh).max(0.0) / 2.0;
+                    crate::app::set_window_place(w, x, y);
+                }
+                None
+            }
+            "save" => {
+                let g = crate::app::window_geom(v.ui.window());
+                let mut l = g.unwrap_or_else(|| serde_json::json!({}));
+                let zoom = saved_zoom(self.layouts.get("viewer"));
+                if let Some(m) = l.as_object_mut() {
+                    m.insert("zoom".into(), zoom.into());
+                }
+                self.layouts.insert("viewer".into(), l);
+                self.save_now();
+                if let Some(v) = self.viewers.get(id) {
+                    v.set_status(format!(
+                        "{} · Position saved",
+                        v.info
+                            .status
+                            .split(" · Position saved")
+                            .next()
+                            .unwrap_or_default()
+                    ));
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(z) = zoom {
+            if let Some(v) = self.viewers.get(id) {
+                v.set_zoom(z);
+            }
+            let l = self
+                .layouts
+                .entry("viewer".into())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(m) = l.as_object_mut() {
+                m.insert("zoom".into(), z.into());
+            }
+        }
     }
 
     pub(crate) fn viewer_find_key(&mut self, id: u64, text: &str, m: SlintMods) -> bool {
@@ -1031,6 +1253,22 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn decode_image_gives_rgba_pixels() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.png");
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 255]))
+            .save(&p)
+            .unwrap();
+        let (rgba, w, h) = super::decode_image(&p).unwrap();
+        assert_eq!((w, h, rgba.len()), (3, 2, 24));
+        let named_wrong = t.path().join("b.jpg");
+        std::fs::copy(&p, &named_wrong).unwrap();
+        assert!(super::decode_image(&named_wrong).is_ok());
+        std::fs::write(&p, b"not an image").unwrap();
+        assert!(super::decode_image(&p).is_err());
+    }
+
     use super::*;
 
     fn lines(s: &[&str]) -> Vec<Vec<char>> {
@@ -1048,6 +1286,18 @@ mod tests {
         assert_eq!(visible_pages(&r, 100.0, 500.0, 300.0), 4..5);
         assert_eq!(visible_pages(&r, 100.0, 0.0, 10_000.0), 0..5);
         assert_eq!(visible_pages(&[], 100.0, 0.0, 100.0), 0..0);
+    }
+
+    #[test]
+    fn zoom_steps_go_up_and_down_from_anywhere() {
+        assert_eq!(next_zoom(1.0, true), 1.25);
+        assert_eq!(next_zoom(1.0, false), 0.75);
+        assert_eq!(next_zoom(0.4, true), 0.5);
+        assert_eq!(next_zoom(0.4, false), 0.33);
+        assert_eq!(next_zoom(8.0, true), 8.0);
+        assert_eq!(next_zoom(0.01, false), 0.05);
+        assert_eq!(saved_zoom(Some(&serde_json::json!({"zoom": 0.5}))), 0.5);
+        assert_eq!(saved_zoom(None), 0.0);
     }
 
     #[test]

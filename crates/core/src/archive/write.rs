@@ -47,8 +47,6 @@ pub enum Edit {
 
 const GZ_ONLY: &str = "Not possible in a .gz file (it holds exactly one file)";
 const ENCRYPTED: &str = "Writing into encrypted archives is not supported";
-/// ISO images are only read (as in Total Commander without a packer plugin).
-pub(crate) const ISO_READ_ONLY: &str = "ISO images are read-only";
 const CHUNK: u64 = 1 << 20;
 
 /// Applies `edits` in order and writes the archive once, atomically. Conflicts are resolved
@@ -60,8 +58,8 @@ pub fn rewrite(
     cache: &IndexCache,
     obs: &dyn OpObserver,
 ) -> Result<(), ArchiveError> {
-    if kind == ArchiveKind::Iso {
-        return Err(ArchiveError::Unsupported(ISO_READ_ONLY.into()));
+    if let Some(why) = kind.read_only() {
+        return Err(ArchiveError::Unsupported(why.into()));
     }
     // Write next to the real file, so a symlink to the archive stays a symlink.
     let real = fs::canonicalize(path).map_err(|e| io_err(&e, path))?;
@@ -120,7 +118,7 @@ pub fn rewrite(
             })
         }
         ArchiveKind::SevenZ => rewrite_7z(&real, &orig, &index, edits, obs),
-        ArchiveKind::Iso => unreachable!("refused above"),
+        ArchiveKind::Iso | ArchiveKind::Rar | ArchiveKind::Cab => unreachable!("refused above"),
     };
     if res.is_ok() {
         cache.invalidate(path);
@@ -1637,6 +1635,8 @@ mod tests {
             ArchiveKind::Zst => "a.txt.zst",
             ArchiveKind::SevenZ => "a.7z",
             ArchiveKind::Iso => "a.iso",
+            ArchiveKind::Rar => "a.rar",
+            ArchiveKind::Cab => "a.cab",
         }
     }
 

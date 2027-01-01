@@ -380,7 +380,7 @@ pub async fn edit_new(app: AppHandle, dir: String, name: String) -> Result<Strin
 
 #[tauri::command]
 pub async fn open_remote_archive(app: AppHandle, location: String) -> Result<String, String> {
-    with(app, move |s| api::open_remote_archive(s, &location)).await?
+    with(app, move |s| api::open_remote_archive(s, &location, false)).await?
 }
 
 #[tauri::command]

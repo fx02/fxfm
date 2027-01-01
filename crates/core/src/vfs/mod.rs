@@ -335,7 +335,9 @@ pub(crate) fn resolve(ctx: &Ctx, loc: &str, enter: bool) -> Result<Option<Archiv
                 Some(e) if e.is_dir => continue,
                 Some(e) if !e.is_symlink => {
                     let name = p.rsplit('/').next().unwrap_or(p);
-                    nested = ArchiveKind::from_name(name).map(|k| (end, k));
+                    nested = crate::archive::opened_by_content(&a.shown.join(p))
+                        .or_else(|| ArchiveKind::from_name(name))
+                        .map(|k| (end, k));
                     break;
                 }
                 _ => break,
@@ -354,6 +356,26 @@ pub(crate) fn resolve(ctx: &Ctx, loc: &str, enter: bool) -> Result<Option<Archiv
             shown: a.shown.join(p),
         };
     }
+}
+
+/// Ctrl+PgDn on a file inside an archive: its temp copy is checked, and when its content is
+/// an archive fxfm reads, `loc` can be entered from now on. `Ok(false)`: not such an archive.
+pub fn open_by_content(ctx: &Ctx, loc: &str) -> Result<bool, String> {
+    let a = match resolve_item(ctx, loc) {
+        Ok(Some(a)) => a,
+        Ok(None) => {
+            return crate::archive::open_by_content(Path::new(loc))
+                .map(|k| k.is_some())
+                .map_err(|e| e.to_string())
+        }
+        Err(u) => return Err(u.message()),
+    };
+    let file = ctx
+        .nested_file(&a, &a.inner)
+        .map_err(|e| archive_error_message(&e, &a.shown))?;
+    crate::archive::open_by_content_as(&file, &a.shown.join(&a.inner))
+        .map(|k| k.is_some())
+        .map_err(|e| e.to_string())
 }
 
 /// The open connection for a server location; `Disconnected` when there is none.
@@ -1561,6 +1583,23 @@ mod tests {
         let mut v = names(&list(&c, loc).unwrap());
         v.sort();
         v
+    }
+
+    #[test]
+    fn archive_entries_open_by_content() {
+        let t = tempfile::tempdir().unwrap();
+        let tp = s(t.path());
+        // A tar named .bin inside a zip: entered only after Ctrl+PgDn.
+        make_nested(t.path(), "o.zip", "i.tar", &[("a.txt", Some(b"aaa"))]);
+        let c = ctx(t.path());
+        let bin = format!("{tp}/o.zip/docs/i.tar");
+        let renamed = rename(&c, &bin, "i.bin").unwrap();
+        assert!(list(&c, &renamed).is_err());
+        assert_eq!(open_by_content(&c, &renamed), Ok(true));
+        assert_eq!(names(&list(&c, &renamed).unwrap()), ["a.txt"]);
+        // A plain file stays a file.
+        let txt = format!("{renamed}/a.txt");
+        assert_eq!(open_by_content(&c, &txt), Ok(false));
     }
 
     #[test]

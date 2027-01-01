@@ -128,6 +128,11 @@ impl Panel {
 
     // ------------------------------------------------------------------ navigation
 
+    /// Where a navigation the user started is going, while its listing has not arrived.
+    pub fn pending_target(&self) -> Option<&str> {
+        self.pending.as_ref().map(|(_, t, _)| t.as_str())
+    }
+
     /// A user navigation to `target` (`refresh`: a re-list of the current folder, which never
     /// replaces a navigation the user started: then None). The shell lists and calls
     /// [`Panel::finish_nav`].

@@ -415,6 +415,44 @@ fn write_tar(path: &Path) {
 }
 
 #[test]
+fn containing_text_reads_inside_archives_when_asked() {
+    let s = SearchSettings {
+        index: None,
+        archives: true,
+        unload_secs: 0,
+        ..SearchSettings::default()
+    };
+    let t = service(&s);
+    write_tar(&t.root.path().join("pack.tar"));
+    let req = |archives: bool, not_containing: bool| SearchReq {
+        query: "*.txt".into(),
+        under: Some(t.root()),
+        limit: 100,
+        text: "inner".into(),
+        archives,
+        not_containing,
+        ..Default::default()
+    };
+    let paths = |id: u64| {
+        wait_for("content search done", || {
+            batches(&t.ev, id).iter().any(|b| b["done"] == true)
+        });
+        batches(&t.ev, id)
+            .iter()
+            .flat_map(|b| b["items"].as_array().cloned().unwrap_or_default())
+            .map(|i| i["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let inside = t.p("pack.tar/docs/inner-hello.txt");
+    let id = t.svc.search_start(req(true, false)).unwrap();
+    assert!(paths(id).contains(&inside));
+    let id = t.svc.search_start(req(false, false)).unwrap();
+    assert!(!paths(id).contains(&inside));
+    let id = t.svc.search_start(req(true, true)).unwrap();
+    assert!(!paths(id).contains(&inside));
+}
+
+#[test]
 fn archive_entries_name_and_folder() {
     let s = SearchSettings {
         index: None,

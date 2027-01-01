@@ -35,15 +35,15 @@ pub const CONTEXT_ITEMS: &[Option<(&str, &str)>] = &[
     Some(("cm_chmod", "Change attributes…")),
 ];
 
-/// Items that need a local file (macOS opens it itself).
-const LOCAL_ONLY: [&str; 3] = ["open_with", "quick_look", "show_in_finder"];
+/// Items that need the item on this computer (an archive item shows its archive).
+const LOCAL_ONLY: [&str; 1] = ["show_in_finder"];
 /// Items only for files on a network volume.
 const NETWORK_ONLY: [&str; 1] = ["cm_copy_share_links"];
 
 /// Right-click menu of a panel. `entry`: the row under the pointer, `Some(up)` with `up` true
 /// for the `..` row (None: empty space; both give only Paste); `n`: how many items the commands
-/// act on; `off`: ids switched off in Options; `local`: the items are local files (not in an
-/// archive or on a server); `network`: they are on a network volume. Separators never lead,
+/// act on; `off`: ids switched off in Options; `local`: the items are on this computer (not on
+/// a server); `network`: they are local files on a network volume. Separators never lead,
 /// trail or repeat.
 pub fn context_menu_items(
     entry: Option<bool>,
@@ -178,8 +178,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            ids(&context_menu_items(Some(false), 1, &[], false, false))[..3],
-            ["open", "cm_view", "-"]
+            ids(&context_menu_items(Some(false), 1, &[], false, false))[..5],
+            ["open", "cm_view", "open_with", "quick_look", "-"]
         );
     }
 }

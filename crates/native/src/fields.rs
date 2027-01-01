@@ -186,6 +186,26 @@ impl App {
         }
         ui.set_cmd_text("".into());
         let dir = self.work_folder(self.active);
+        match fxfm_ui_model::cmdline::cmdline_action(&command, &self.home, &dir) {
+            fxfm_ui_model::cmdline::CmdAction::Cd(to) => {
+                let a = self.active;
+                self.resolve_location(to, move |app, to| {
+                    if let Some(to) = to {
+                        app.go(a, &to, None);
+                    }
+                });
+                return true;
+            }
+            fxfm_ui_model::cmdline::CmdAction::Internal(id) => {
+                match fxfm_core::keymap::COMMANDS.iter().find(|c| c.id == id) {
+                    Some(c) if c.available => self.command(c.id),
+                    Some(_) => self.show_error(format!("{id} is not available in this version")),
+                    None => self.show_error(format!("Unknown command: {id}")),
+                }
+                return true;
+            }
+            fxfm_ui_model::cmdline::CmdAction::Shell => {}
+        }
         let state = self.state.clone();
         std::thread::spawn(move || {
             if let Err(e) = api::run_in_terminal(&state, &dir, &command) {

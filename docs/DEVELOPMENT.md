@@ -25,44 +25,40 @@ Building and testing fxfm.
 
 ## Build
 
-You need Rust (the toolchain from `rust-toolchain.toml`, with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets) and `tauri-cli` 2 (`cargo install tauri-cli --version "^2"`).
+You need Rust (the toolchain from `rust-toolchain.toml`, with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets).
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo tauri build --target universal-apple-darwin
+scripts/build-macos-native.sh
 ```
 
-Output (universal, runs on Apple Silicon and Intel Macs):
+`scripts/build-macos-native.sh` builds the native (Slint) shell that releases ship: `fxfm-native` for both architectures, joined with `lipo` into `target/native-macos/fxfm.app` (identifier `hr.pvt.fxfm`), signed with the hardened runtime, and `target/native-macos/fxfm-native_<version>_universal.dmg` next to it. It signs with the maintainer's stable local identity "fxfm local signing" (kept in `~/.fxfm-signing/`, not in the repo); with a stable identity macOS remembers the granted folder access between builds, with an ad hoc signature it asks again after each rebuild.
 
-- app: `target/universal-apple-darwin/release/bundle/macos/fxfm.app`
-- disk image: `target/universal-apple-darwin/release/bundle/dmg/fxfm_<version>_universal.dmg`
+Check: `lipo -archs target/native-macos/fxfm.app/Contents/MacOS/fxfm` prints `x86_64 arm64`.
 
-If the `.dmg` step crashes with "Finder is busy" (locked screen, SSH), run the build with `CI=true`: this skips Finder's DMG layout customization.
+For a quick local run: `cargo run -p fxfm-native --release`.
 
-A plain `cargo tauri build` signs the app ad hoc (`signingIdentity` is `-` in `tauri.conf.json`). `scripts/build-macos.sh` builds with the maintainer's stable local identity "fxfm local signing" instead (kept in `~/.fxfm-signing/`, not in the repo): it unlocks that keychain, sets `APPLE_SIGNING_IDENTITY`, runs the universal build and verifies the signature and architectures. With a stable identity macOS remembers the granted folder access between builds; with an ad hoc signature it asks again after each rebuild.
+Tests: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `node --test ui/` (the webview UI's logic, still in the tree).
 
-`scripts/build-macos-native.sh` packages the native (Slint) build the same way: it builds `fxfm-native` for both architectures, joins them with `lipo` into `target/native-macos/fxfm.app` (same name, identifier `hr.pvt.fxfm` and signing identity as the Tauri app, so it replaces it and keeps the folder grants), signs it with the hardened runtime and writes `fxfm-native_<version>_universal.dmg` next to it.
+### The Tauri shell (kept until removed)
 
-`scripts/build-linux-native.sh [arm64|amd64]` packages the native build for Linux in the same containers as `scripts/build-linux.sh` (`scripts/linux/native-deb.sh` does the packing): `target/linux/fxfm_<version>_<arch>.deb` with the Tauri package's name, binary (`/usr/bin/fxfm`), desktop file and icons, so it replaces it. Depends come from `dpkg-shlibdeps` plus the libraries winit loads at run time (X11, Wayland, xkbcommon). The native shell runs no GTK main loop, so it initialises GTK and handles GLib's events every 20 ms (`fxfm_backend::gtkloop`) for the backend's icons, clipboard, SMB mounts and Open with. `scripts/build-linux.sh smoke arm64` starts the package in a clean Debian 12; the amd64 smoke test does not run on Apple silicon (Rosetta stops the emulated container).
-
-Check: `lipo -archs target/universal-apple-darwin/release/bundle/macos/fxfm.app/Contents/MacOS/fxfm` prints `x86_64 arm64`.
-
-Tests: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `node --test ui/`.
-
+`cargo tauri build --target universal-apple-darwin` (needs `tauri-cli` 2: `cargo install tauri-cli --version "^2"`) still builds the webview app into `target/universal-apple-darwin/release/bundle/`; `scripts/build-macos.sh` does the same with the stable signing identity. If its `.dmg` step crashes with "Finder is busy" (locked screen, SSH), run it with `CI=true`.
 
 ## Linux packages
 
-`scripts/build-linux.sh` builds the Debian packages in Docker (Rancher Desktop on the Mac):
+`scripts/build-linux-native.sh` builds the Debian packages of the native shell in Docker (Rancher Desktop on the Mac), in the containers of `scripts/build-linux.sh`:
 
 ```sh
-scripts/build-linux.sh                 # arm64 and amd64 → target/linux/*.deb
-scripts/build-linux.sh arm64           # one architecture
+scripts/build-linux-native.sh          # arm64 and amd64 → target/linux/fxfm_<version>_<arch>.deb
+scripts/build-linux-native.sh arm64    # one architecture
 scripts/build-linux.sh arm64 -- cargo test --workspace   # any command in the build container
-scripts/build-linux.sh smoke arm64     # install the .deb in a clean Debian, start it on Xvfb, screenshot
+scripts/build-linux.sh smoke arm64     # install the .deb in a clean Debian 12, start it on Xvfb, screenshot
 ```
 
-- `scripts/linux/Dockerfile`: Ubuntu 22.04 with WebKitGTK 4.1, the toolchain from
-  `rust-toolchain.toml` and the Tauri CLI (arm64, native on Apple silicon). Built against
+`scripts/linux/native-deb.sh` does the packing: the package keeps the Tauri package's name, binary (`/usr/bin/fxfm`), desktop file and icons, so it replaces it. Depends come from `dpkg-shlibdeps` plus the libraries winit loads at run time (X11, Wayland, xkbcommon). The native shell runs no GTK main loop, so it initialises GTK and handles GLib's events every 20 ms (`fxfm_backend::gtkloop`) for the backend's icons, clipboard, SMB mounts and Open with. The amd64 smoke test does not run on Apple silicon (Rosetta stops the emulated container). `scripts/build-linux.sh` without a command still builds the Tauri packages.
+
+- `scripts/linux/Dockerfile`: Ubuntu 22.04 with the toolchain from `rust-toolchain.toml`
+  (and WebKitGTK 4.1 and the Tauri CLI for the Tauri shell; arm64, native on Apple silicon). Built against
   glibc 2.35, the packages run on Ubuntu 22.04+, Pop!_OS 22.04+, Mint 21+ and Debian 12+.
 - `scripts/linux/Dockerfile.cross-amd64`: amd64 is cross-compiled in an arm64 container with
   Ubuntu's multiarch amd64 libraries. Emulated x86 rustc crashes under QEMU, and Rosetta did

@@ -116,8 +116,8 @@ pub fn pack(
     } else {
         kind
     };
-    if kind == ArchiveKind::Iso {
-        return Err(OpError::Io(super::write::ISO_READ_ONLY.into()));
+    if let Some(why) = kind.read_only() {
+        return Err(OpError::Io(why.into()));
     }
     let password = opts.password.as_deref().is_some_and(|p| !p.is_empty());
     if opts.add {
@@ -212,7 +212,9 @@ fn write_empty(path: &Path, kind: ArchiveKind) -> Result<(), OpError> {
         | ArchiveKind::Bz2
         | ArchiveKind::Xz
         | ArchiveKind::Zst
-        | ArchiveKind::Iso => Ok(()),
+        | ArchiveKind::Iso
+        | ArchiveKind::Rar
+        | ArchiveKind::Cab => Ok(()),
     };
     done.map_err(|e| fail(path, e))
 }
@@ -1442,6 +1444,14 @@ mod tests {
             &sources,
             &base,
             &t.path().join("x.rar"),
+            &plain(),
+            &obs(ErrorAnswer::Cancel),
+        );
+        assert!(matches!(r, Err(OpError::Io(m)) if m == "RAR archives are read-only"));
+        let r = pack(
+            &sources,
+            &base,
+            &t.path().join("x.arj"),
             &plain(),
             &obs(ErrorAnswer::Cancel),
         );

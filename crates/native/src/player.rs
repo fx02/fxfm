@@ -22,6 +22,10 @@ pub struct PlayerUi {
     /// The newest request id seen.
     last_id: u64,
     hide_timer: slint::Timer,
+    /// The output devices for the strip's list, read when playback starts.
+    outputs: Vec<fxfm_ui_model::audio::OutputOption>,
+    /// Their labels for the strip, one model kept across renders so an open list is not rebuilt.
+    output_labels: std::rc::Rc<slint::VecModel<slint::SharedString>>,
 }
 
 impl App {
@@ -62,6 +66,7 @@ impl App {
         p.name = name.clone();
         p.info = None;
         p.min_id = Some(self.audio.last_id + 1);
+        self.load_outputs();
         let state = self.state.clone();
         std::thread::spawn(move || {
             let r = fxfm_backend::audio::audio_play(&state, &path);
@@ -222,6 +227,49 @@ impl App {
         }
     }
 
+    /// Reads the output devices off the UI thread (Core Audio can take a moment).
+    fn load_outputs(&self) {
+        std::thread::spawn(|| {
+            let devices: Vec<fxfm_ui_model::audio::OutputDevice> =
+                fxfm_backend::audio::audio_outputs()
+                    .into_iter()
+                    .map(|d| fxfm_ui_model::audio::OutputDevice {
+                        name: d.name,
+                        id: d.id,
+                    })
+                    .collect();
+            crate::app::later(move |app| {
+                app.audio.outputs = fxfm_ui_model::audio::output_options(
+                    &devices,
+                    app.settings.audio_output.as_deref(),
+                );
+                app.audio.output_labels.set_vec(
+                    app.audio
+                        .outputs
+                        .iter()
+                        .map(|o| slint::SharedString::from(o.label.as_str()))
+                        .collect::<Vec<_>>(),
+                );
+            });
+        });
+    }
+
+    /// The strip's output list: plays on at once through the chosen device, and saves it.
+    pub(crate) fn player_output(&mut self, i: i32) {
+        let Some(o) = usize::try_from(i).ok().and_then(|i| self.audio.outputs.get(i)) else {
+            return;
+        };
+        let wanted = (!o.value.is_empty()).then(|| o.value.clone());
+        if wanted == self.settings.audio_output {
+            return;
+        }
+        self.settings.audio_output = wanted.clone();
+        self.state.audio.set_output(wanted);
+        if let Err(e) = api::save_settings(&self.state, self.settings.clone()) {
+            self.show_error(format!("Output: {e}"));
+        }
+    }
+
     pub(crate) fn render_player(&self, ui: &MainWindow) {
         let p = &self.audio.player;
         let info = match player_strip(p) {
@@ -236,6 +284,15 @@ impl App {
                 codec: s.codec.into(),
                 progress: s.progress.map_or(-1.0, |x| x as f32),
                 volume: self.settings.audio_volume.clamp(0.0, 1.0) as f32,
+                outputs: self.audio.output_labels.clone().into(),
+                output: self
+                    .audio
+                    .outputs
+                    .iter()
+                    .position(|o| {
+                        o.value == self.settings.audio_output.as_deref().unwrap_or_default()
+                    })
+                    .map_or(0, |i| i as i32),
             },
         };
         ui.set_player(info);

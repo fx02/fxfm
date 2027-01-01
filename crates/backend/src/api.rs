@@ -564,21 +564,23 @@ pub fn edit_file(state: &AppState, path: &str) -> Result<(), String> {
     spawn_detached(editor_command(&editor, &local))
 }
 
-/// Ctrl+PgDn on a local file with any name: when its content is an archive fxfm reads, its
-/// location can be entered from now on. `Ok(false)`: not such an archive.
-pub fn open_archive_by_content(path: &str) -> Result<bool, String> {
-    match fxfm_core::archive::open_by_content(std::path::Path::new(path)) {
-        Ok(Some(_)) => Ok(true),
-        Ok(None) => Ok(false),
-        Err(e) => Err(e.to_string()),
-    }
+/// Ctrl+PgDn on a local file or a file inside an archive, with any name: when its content is
+/// an archive fxfm reads, its location can be entered from now on. `Ok(false)`: not such an
+/// archive.
+pub fn open_archive_by_content(state: &AppState, path: &str) -> Result<bool, String> {
+    fxfm_core::vfs::open_by_content(&state.vfs, path)
 }
 
 /// Enter on an archive on a server: downloads it as a tracked F4 copy (changes made inside
 /// are offered for upload back, `edit://changed`) and returns the local path to enter.
-pub fn open_remote_archive(state: &AppState, location: &str) -> Result<String, String> {
+/// `by_content` (Ctrl+PgDn): any name; the copy must hold an archive fxfm reads.
+pub fn open_remote_archive(
+    state: &AppState,
+    location: &str,
+    by_content: bool,
+) -> Result<String, String> {
     if parse_remote(location).is_none()
-        || fxfm_core::archive::ArchiveKind::from_name(location).is_none()
+        || !by_content && fxfm_core::archive::ArchiveKind::from_name(location).is_none()
     {
         return Err(format!("not an archive on a server: {location}"));
     }
@@ -594,15 +596,31 @@ pub fn open_remote_archive(state: &AppState, location: &str) -> Result<String, S
         }
         !lock(&DOWNLOADS_STOPPED).contains(location)
     };
-    let local = watch(&state.host, &state.vfs, || {
+    let before = state.edits.newest_id(location);
+    let opened = watch(&state.host, &state.vfs, || {
         state
             .edits
             .open_for_edit_with(&state.vfs, location, &mut progress)
-            .map(|(_, local)| local)
     });
     lock(&DOWNLOADS_STOPPED).remove(location);
-    Ok(path_string(&local?))
+    let (id, local) = opened?;
+    if by_content
+        && fxfm_core::archive::open_by_content(&local)
+            .map_err(|e| e.to_string())?
+            .is_none()
+    {
+        // Not an archive: a copy made just now is dropped again; one an F4 editor already
+        // had (returned as it was) stays.
+        if Some(id) != before {
+            state.edits.forget_fresh(&state.vfs, id);
+        }
+        return Err(NOT_AN_ARCHIVE.into());
+    }
+    Ok(path_string(&local))
 }
+
+/// `open_remote_archive` by content on a file that holds no archive fxfm reads.
+pub const NOT_AN_ARCHIVE: &str = "not an archive fxfm can open";
 
 /// Locations whose `open_remote_archive` download the UI cancelled.
 static DOWNLOADS_STOPPED: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =

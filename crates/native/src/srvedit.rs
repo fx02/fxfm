@@ -47,7 +47,7 @@ pub struct SrvForm {
     passive: bool,
     auto: bool,
     error: String,
-    /// A password typed for Shares… (user, secret), asked once per editor.
+    /// A password typed for Shares… (`user@host:port`, secret), kept while it works.
     shares_password: Option<(String, Zeroizing<String>)>,
     dirty: bool,
 }
@@ -307,7 +307,7 @@ impl App {
             if !typed.is_empty() {
                 password = Some(typed);
             } else if let Some((u, s)) = &f.shares_password {
-                if *u == user {
+                if *u == format!("{user}@{host}:{port}") {
                     password = Some(s.clone());
                 }
             }
@@ -332,7 +332,7 @@ impl App {
                 };
                 let pw = v.fields[0].clone();
                 if let Some(f) = &mut app.srvedit {
-                    f.shares_password = Some((user.clone(), pw.clone()));
+                    f.shares_password = Some((format!("{user}@{host}:{port}"), pw.clone()));
                 }
                 let kerberos = app.srvedit.as_ref().is_some_and(|f| f.kerberos);
                 app.srvform_list_shares(host, port, user, kerberos, Some(pw), id, false);
@@ -385,7 +385,13 @@ impl App {
                     {
                         return app.srvform_shares_ask(host, port, user, id);
                     }
-                    Err(e) => return app.message("Shares", &e),
+                    Err(e) => {
+                        // A password typed here that failed is asked again next time.
+                        if let Some(f) = &mut app.srvedit {
+                            f.shares_password = None;
+                        }
+                        return app.message("Shares", &e);
+                    }
                 };
                 if shares.is_empty() {
                     let who = if user.is_empty() { "a guest" } else { &user };

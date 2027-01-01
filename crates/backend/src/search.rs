@@ -146,6 +146,9 @@ pub struct SearchReq {
     pub whole_words: bool,
     #[serde(default)]
     pub utf16: bool,
+    /// The text is a regular expression.
+    #[serde(default)]
+    pub regex: bool,
     /// Files that do NOT contain the text.
     #[serde(default)]
     pub not_containing: bool,
@@ -698,8 +701,16 @@ impl Service {
             case_sensitive: req.case_sensitive,
             whole_words: req.whole_words,
             utf16: req.utf16,
+            regex: req.regex,
         };
-        if let Some(needle) = fxfm_core::search::Needle::new(&req.text, text_opts) {
+        let needle = match fxfm_core::search::Needle::new(&req.text, text_opts) {
+            Ok(n) => n,
+            Err(e) => {
+                lock(&inner.current).take();
+                return Err(e);
+            }
+        };
+        if let Some(needle) = needle {
             // Content search walks the folder: reading every file of the index would take hours.
             let Some(under) = under else {
                 lock(&inner.current).take();
@@ -713,8 +724,9 @@ impl Service {
             });
             let limit = req.limit.max(1) as usize;
             let invert = req.not_containing;
+            let ao = (req.archives && settings.archives).then(|| archive_options(&settings));
             std::thread::spawn(move || {
-                inner.walk_content(id, &cancel, &q, &under, &needle, invert, limit)
+                inner.walk_content(id, &cancel, &q, &under, &needle, invert, ao, limit)
             });
             return Ok(id);
         }

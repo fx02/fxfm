@@ -197,9 +197,9 @@ impl Inner {
         self.emit_batch(id, cancel, Vec::new(), total, true);
     }
 
-    /// Containing text: walks `under` like a name search and keeps the files (not folders, not
-    /// archive entries) whose content has `needle` (with `invert`: does not have it). Unreadable
-    /// files are skipped either way.
+    /// Containing text: walks `under` like a name search and keeps the files (not folders)
+    /// whose content has `needle` (with `invert`: does not have it); with `archives`, also
+    /// the files inside archives. Unreadable files are skipped either way.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn walk_content(
         &self,
@@ -209,37 +209,90 @@ impl Inner {
         under: &str,
         needle: &fxfm_core::search::Needle,
         invert: bool,
+        archives: Option<ArchiveOptions>,
         limit: usize,
     ) {
         let mut total = 0u64;
         let mut sent = 0usize;
-        walk_search(Path::new(under), q, None, cancel, &mut |hits: Vec<
-            WalkHit,
-        >| {
-            let found: Vec<WalkHit> = hits
-                .into_iter()
-                .filter(|h| !h.meta.is_dir && !h.meta.in_archive && readable_here(&h.path))
-                .filter(|h| {
-                    match fxfm_core::search::file_contains(Path::new(&h.path), needle, cancel) {
-                        Ok(has) => has != invert && !cancel.load(Ordering::Relaxed),
-                        Err(_) => false,
-                    }
-                })
-                .collect();
-            if found.is_empty() {
-                return;
-            }
-            total += found.len() as u64;
-            let items: Vec<Item> = found
-                .into_iter()
-                .take(limit.saturating_sub(sent))
-                .map(walk_item)
-                .collect();
-            sent += items.len();
-            self.emit_batch(id, cancel, items, total, false);
-        });
+        walk_search(
+            Path::new(under),
+            q,
+            archives.as_ref(),
+            cancel,
+            &mut |hits: Vec<WalkHit>| {
+                let (inside, local): (Vec<WalkHit>, Vec<WalkHit>) = hits
+                    .into_iter()
+                    .filter(|h| !h.meta.is_dir)
+                    .partition(|h| h.meta.in_archive);
+                let mut found: Vec<WalkHit> = local
+                    .into_iter()
+                    .filter(|h| readable_here(&h.path))
+                    .filter(|h| {
+                        match fxfm_core::search::file_contains(Path::new(&h.path), needle, cancel) {
+                            Ok(has) => has != invert && !cancel.load(Ordering::Relaxed),
+                            Err(_) => false,
+                        }
+                    })
+                    .collect();
+                found.extend(archive_hits_containing(inside, needle, invert, cancel));
+                if found.is_empty() {
+                    return;
+                }
+                total += found.len() as u64;
+                let items: Vec<Item> = found
+                    .into_iter()
+                    .take(limit.saturating_sub(sent))
+                    .map(walk_item)
+                    .collect();
+                sent += items.len();
+                self.emit_batch(id, cancel, items, total, false);
+            },
+        );
         self.emit_batch(id, cancel, Vec::new(), total, true);
     }
+}
+
+/// The archive entries among `hits` whose content has `needle` (with `invert`: does not),
+/// read archive by archive.
+fn archive_hits_containing(
+    hits: Vec<WalkHit>,
+    needle: &fxfm_core::search::Needle,
+    invert: bool,
+    cancel: &AtomicBool,
+) -> Vec<WalkHit> {
+    let mut by_archive: Vec<(fxfm_core::archive::ArchiveLoc, Vec<WalkHit>)> = Vec::new();
+    for h in hits {
+        let Some(a) = fxfm_core::archive::split_location(&h.path) else {
+            continue;
+        };
+        match by_archive.iter_mut().find(|(b, _)| b.archive == a.archive) {
+            Some((_, v)) => v.push(h),
+            None => by_archive.push((a, vec![h])),
+        }
+    }
+    let mut out = Vec::new();
+    for (a, group) in by_archive {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let inner = |h: &WalkHit| {
+            fxfm_core::archive::split_location(&h.path)
+                .map(|l| l.inner)
+                .unwrap_or_default()
+        };
+        let inners: Vec<String> = group.iter().map(inner).collect();
+        let has = fxfm_core::search::archive_entries_containing(
+            &a.archive, a.kind, &inners, needle, cancel,
+        );
+        // Entries that could not be read are left out either way.
+        let has: std::collections::HashMap<String, bool> = has.into_iter().collect();
+        out.extend(
+            group
+                .into_iter()
+                .filter(|h| has.get(&inner(h)).is_some_and(|found| *found != invert)),
+        );
+    }
+    out
 }
 
 /// A plain file whose data is on this Mac: never a FIFO or device (opening one blocks) or a

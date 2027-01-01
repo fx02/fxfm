@@ -5,6 +5,7 @@ pub mod pack;
 pub mod read;
 #[cfg(test)]
 pub(crate) mod testutil;
+mod udf;
 pub mod write;
 pub(crate) mod ziptime;
 
@@ -38,6 +39,10 @@ pub enum ArchiveKind {
     SevenZ,
     /// ISO 9660 disc image, read-only.
     Iso,
+    /// RAR archive, read-only.
+    Rar,
+    /// Microsoft cabinet (.cab), read-only.
+    Cab,
 }
 
 impl ArchiveKind {
@@ -69,6 +74,10 @@ impl ArchiveKind {
             Some(ArchiveKind::SevenZ)
         } else if ends(&[".iso"]) {
             Some(ArchiveKind::Iso)
+        } else if ends(&[".rar"]) {
+            Some(ArchiveKind::Rar)
+        } else if ends(&[".cab"]) {
+            Some(ArchiveKind::Cab)
         } else {
             None
         }
@@ -241,7 +250,7 @@ fn is_regular_file(p: &Path) -> bool {
 /// run of the program.
 static BY_CONTENT: Mutex<Option<HashMap<PathBuf, ArchiveKind>>> = Mutex::new(None);
 
-fn opened_by_content(path: &Path) -> Option<ArchiveKind> {
+pub(crate) fn opened_by_content(path: &Path) -> Option<ArchiveKind> {
     let map = BY_CONTENT.lock().unwrap_or_else(|e| e.into_inner());
     map.as_ref()?.get(path).copied()
 }
@@ -249,11 +258,20 @@ fn opened_by_content(path: &Path) -> Option<ArchiveKind> {
 /// Recognizes the archive in `path` by its content and, when it is one, lets its location be
 /// entered like an archive with a known extension. `Ok(None)`: not a supported archive.
 pub fn open_by_content(path: &Path) -> Result<Option<ArchiveKind>, ArchiveError> {
-    let kind = sniff(path)?;
+    open_by_content_as(path, path)
+}
+
+/// `open_by_content` of the file `file`, entered as `shown` (an archive entry's temp copy is
+/// registered under the entry's location).
+pub(crate) fn open_by_content_as(
+    file: &Path,
+    shown: &Path,
+) -> Result<Option<ArchiveKind>, ArchiveError> {
+    let kind = sniff(file)?;
     if let Some(k) = kind {
         let mut map = BY_CONTENT.lock().unwrap_or_else(|e| e.into_inner());
         map.get_or_insert_with(HashMap::new)
-            .insert(path.to_path_buf(), k);
+            .insert(shown.to_path_buf(), k);
     }
     Ok(kind)
 }
@@ -290,9 +308,10 @@ fn sniff_with(path: &Path, deep: bool) -> Result<Option<ArchiveKind>, ArchiveErr
         return Ok(Some(ArchiveKind::SevenZ));
     }
     if starts(b"Rar!\x1A\x07") {
-        return Err(ArchiveError::Unsupported(
-            "RAR archives are not supported".into(),
-        ));
+        return Ok(Some(ArchiveKind::Rar));
+    }
+    if starts(b"MSCF\0\0\0\0") {
+        return Ok(Some(ArchiveKind::Cab));
     }
     if is_tar(&head) {
         return Ok(Some(ArchiveKind::Tar));
@@ -338,6 +357,15 @@ fn sniff_with(path: &Path, deep: bool) -> Result<Option<ArchiveKind>, ArchiveErr
         if &vd[1..6] == b"CD001" {
             return Ok(Some(ArchiveKind::Iso));
         }
+        // A UDF-only image: BEA01, then NSR02/NSR03 in the next descriptors.
+        let mut vrs = [0u8; 3 * 2048];
+        if len >= 19 * 2048 && f.read_exact(&mut vrs[6..]).is_ok() {
+            vrs[..6].copy_from_slice(&vd);
+            let id = |k: usize| &vrs[k * 2048 + 1..k * 2048 + 6];
+            if id(0) == b"BEA01" && (1..3).any(|k| id(k) == b"NSR02" || id(k) == b"NSR03") {
+                return Ok(Some(ArchiveKind::Iso));
+            }
+        }
     }
     // A zip with something in front (self-extracting .exe): its end record is near the end.
     let tail_len = len.min(66 * 1024);
@@ -377,6 +405,18 @@ impl ArchiveKind {
             ArchiveKind::Zip => 5,
             ArchiveKind::SevenZ => 6,
             ArchiveKind::Iso => 7,
+            ArchiveKind::Rar => 8,
+            ArchiveKind::Cab => 9,
+        }
+    }
+
+    /// Why this kind cannot be changed, for kinds fxfm only reads.
+    pub fn read_only(self) -> Option<&'static str> {
+        match self {
+            ArchiveKind::Iso => Some("ISO images are read-only"),
+            ArchiveKind::Rar => Some("RAR archives are read-only"),
+            ArchiveKind::Cab => Some("CAB archives are read-only"),
+            _ => None,
         }
     }
 }
@@ -740,6 +780,7 @@ mod tests {
             ArchiveKind::TarZst,
             ArchiveKind::SevenZ,
             ArchiveKind::Iso,
+            ArchiveKind::Cab,
         ] {
             let p = t.path().join(format!("{kind:?}.xyz"));
             build(kind, &p, items);
@@ -761,7 +802,7 @@ mod tests {
         assert_eq!(sniff(&empty).unwrap(), None);
         let rar = t.path().join("r.xyz");
         std::fs::write(&rar, b"Rar!\x1a\x07\x01\x00rest").unwrap();
-        assert!(matches!(sniff(&rar), Err(ArchiveError::Unsupported(_))));
+        assert_eq!(sniff(&rar).unwrap(), Some(ArchiveKind::Rar));
     }
 
     #[test]
@@ -872,7 +913,8 @@ mod tests {
         assert_eq!(ArchiveKind::from_name("x.tar"), Some(Tar));
         assert_eq!(ArchiveKind::from_name("x.gz"), Some(Gz));
         assert_eq!(ArchiveKind::from_name("x.7z"), Some(SevenZ));
-        assert_eq!(ArchiveKind::from_name("x.rar"), None);
+        assert_eq!(ArchiveKind::from_name("x.rar"), Some(ArchiveKind::Rar));
+        assert_eq!(ArchiveKind::from_name("i640.CAB"), Some(ArchiveKind::Cab));
         assert_eq!(ArchiveKind::from_name("x.bz2"), Some(Bz2));
         assert_eq!(ArchiveKind::from_name("x.tar.bz2"), Some(TarBz2));
         assert_eq!(ArchiveKind::from_name("x.TBZ2"), Some(TarBz2));

@@ -65,6 +65,10 @@ impl App {
         let nodes = visible_nodes(&h.nodes, h.hide_char);
         let mut acts = Vec::new();
         let mut lines = build(&nodes, &mut vec![], &mut acts);
+        // As the menu bar's hotlist: an empty list says so (picking it does nothing).
+        if lines.is_empty() {
+            lines.push(Line::item("(empty)"));
+        }
         let n = lines.len();
         lines.push(Line::sep());
         lines.push(Line {

@@ -230,7 +230,7 @@ pub struct Settings {
     pub show_fkey_bar: bool,
     pub font_size: u32,
     /// Font of the panel lists and status lines: a font family ("" = the system font). A
-    /// fixed-pitch one (default Menlo) keeps names, sizes and dates in straight columns.
+    /// fixed-pitch one (such as Menlo) keeps names, sizes and dates in straight columns.
     pub font_family: String,
     /// Font of the main window's bars (drive bar, paths, sort tabs, F-key bar, command line):
     /// a family ("" = the system font) and a size in points (0 = 88 % of the list font).
@@ -240,6 +240,8 @@ pub struct Settings {
     /// the main window font's size.
     pub dialog_font_family: String,
     pub dialog_font_size: u32,
+    /// Side of a picture in the thumbnail view, in points (0 = six times the list font).
+    pub thumb_size: u32,
     pub fda_hint_shown: bool,
     /// The first-run warning about keys macOS takes for itself was shown.
     pub conflict_hint_shown: bool,
@@ -260,7 +262,7 @@ pub struct Settings {
     /// "controlCommand", "option", "letters" or "off". The UI treats unknown values as
     /// "command".
     pub quick_search: String,
-    /// Row icons: "finder" (macOS icons, default), "classic", "outline" or "emoji"; the UI treats unknown values as
+    /// Row icons: "finder" (macOS icons), "classic" (default), "outline" or "emoji"; the UI treats unknown values as
     /// "finder".
     pub icons: String,
     /// Finder icons: the macOS system icon for ordinary folders (a `CoreTypes.bundle` name from
@@ -328,6 +330,9 @@ impl Default for SearchSettings {
     }
 }
 
+/// Picture sides offered for the thumbnail view, in points (0 = follow the list font).
+pub const THUMB_SIZES: &[u32] = &[0, 64, 96, 128, 192, 256];
+
 /// Font sizes fxfm accepts, in points.
 pub const FONT_SIZES: std::ops::RangeInclusive<u32> = 8..=40;
 
@@ -345,6 +350,14 @@ impl Settings {
                 .clamp(*FONT_SIZES.start(), *FONT_SIZES.end()) as f32
         }
     }
+    /// Side of a thumbnail picture in points: the chosen size, or six times the list font.
+    pub fn thumb_px(&self) -> f32 {
+        if self.thumb_size == 0 {
+            (self.list_font_px() * 6.0).round()
+        } else {
+            self.thumb_size.clamp(32, 512) as f32
+        }
+    }
     /// The dialog font size in points (the main window font's when not set).
     pub fn dialog_font_px(&self) -> f32 {
         if self.dialog_font_size == 0 {
@@ -356,23 +369,29 @@ impl Settings {
     }
 }
 
+/// Default font of the lists, the main window and the dialogs.
+pub const DEFAULT_FONT: &str = "Microsoft Sans Serif";
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             editor: EditorConfig::System,
             colors: Colors::default(),
-            show_command_line: true,
+            // The owner's look (2027-01-01): a TC-like sans serif, no command line, sort
+            // tabs or F-key bar. A missing font falls back to the system one.
+            show_command_line: false,
             show_drive_bar: false,
             show_panel_header: true,
-            show_sort_tabs: true,
+            show_sort_tabs: false,
             show_panel_footer: true,
-            show_fkey_bar: true,
-            font_size: 17,
-            font_family: "Menlo".into(),
-            main_font_family: String::new(),
+            show_fkey_bar: false,
+            font_size: 14,
+            font_family: DEFAULT_FONT.into(),
+            main_font_family: DEFAULT_FONT.into(),
             main_font_size: 0,
-            dialog_font_family: String::new(),
+            dialog_font_family: DEFAULT_FONT.into(),
             dialog_font_size: 0,
+            thumb_size: 0,
             fda_hint_shown: false,
             conflict_hint_shown: false,
             audio_output: None,
@@ -382,7 +401,7 @@ impl Default for Settings {
             keymap_commands: None,
             search: SearchSettings::default(),
             quick_search: "command".into(),
-            icons: "finder".into(),
+            icons: "classic".into(),
             folder_icon: String::new(),
             context_menu_off: Vec::new(),
         }
@@ -428,9 +447,32 @@ pub struct SessionState {
     /// Each panel's sort (TC's Show menu); None: by name, A→Z.
     pub sort_left: Option<PanelSort>,
     pub sort_right: Option<PanelSort>,
+    /// Each panel's folder tabs (TC); empty: one tab, the panel itself. The active tab's
+    /// entry is the panel's state when saved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs_left: Vec<SavedTab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs_right: Vec<SavedTab>,
+    /// The active tab of each panel.
+    pub tab_left: usize,
+    pub tab_right: usize,
+    /// Each panel shows thumbnails (TC Ctrl+Shift+F1) instead of columns.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thumbs_left: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thumbs_right: bool,
     /// Secondary windows' layouts by name (size, place, options), kept by the native shell.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layouts: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// One folder tab of a panel: its folder, cursor and sort.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedTab {
+    pub location: String,
+    pub cursor_name: Option<String>,
+    pub sort: Option<PanelSort>,
 }
 
 /// A panel's TC sort: `by` is name, ext, size, date or none (checked by the UI, so a mode
@@ -485,6 +527,18 @@ mod tests {
     }
 
     #[test]
+    fn thumb_size_follows_the_font_or_the_choice() {
+        let mut s = Settings::default();
+        assert_eq!(s.thumb_px(), 84.0); // six times the 14 pt list font
+        s.thumb_size = 128;
+        assert_eq!(s.thumb_px(), 128.0);
+        s.thumb_size = 9000;
+        assert_eq!(s.thumb_px(), 512.0);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.thumb_size, 0);
+    }
+
+    #[test]
     fn old_settings_without_search_load() {
         let s: Settings = serde_json::from_str(r#"{"fontSize": 14}"#).unwrap();
         assert_eq!((s.main_font_px(), s.dialog_font_px()), (12.0, 12.0));
@@ -529,10 +583,11 @@ mod tests {
     #[test]
     fn settings_defaults() {
         let s = Settings::default();
-        assert_eq!(s.font_size, 17);
+        assert_eq!(s.font_size, 14);
+        assert_eq!(s.font_family, DEFAULT_FONT);
         assert_eq!(s.colors.font, "#ffffff");
         assert_eq!(s.editor, EditorConfig::System);
-        assert!(s.show_command_line);
+        assert!(!s.show_command_line);
         assert!(!s.fda_hint_shown);
         assert!(!s.conflict_hint_shown);
     }
@@ -645,12 +700,30 @@ mod tests {
             sort_left: None,
             sort_right: None,
             layouts: [("sync".to_string(), serde_json::json!({ "width": 900 }))].into(),
+            tabs_left: vec![
+                SavedTab {
+                    location: "/tmp".into(),
+                    cursor_name: None,
+                    sort: Some(PanelSort {
+                        by: "size".into(),
+                        desc: true,
+                    }),
+                },
+                SavedTab::default(),
+            ],
+            tab_left: 1,
+            ..SessionState::default()
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"cursorName\""));
         assert!(json.contains("\"active\":\"right\""));
+        assert!(json.contains("\"tabsLeft\""));
+        assert!(!json.contains("\"tabsRight\""));
         let back: SessionState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
+        // A session from before folder tabs loads with none.
+        let old: SessionState = serde_json::from_str(r#"{"active":"left"}"#).unwrap();
+        assert!(old.tabs_left.is_empty() && old.tab_left == 0);
     }
 
     #[test]
@@ -695,9 +768,10 @@ mod tests {
         assert_eq!(s.font_size, 15);
         assert!(!s.show_command_line);
         assert!(!s.show_drive_bar);
-        assert_eq!(s.icons, "finder");
+        assert_eq!(s.icons, "classic");
         assert!(s.context_menu_off.is_empty());
-        assert!(s.show_panel_header && s.show_panel_footer && s.show_fkey_bar && s.show_sort_tabs);
+        assert!(s.show_panel_header && s.show_panel_footer);
+        assert!(!s.show_fkey_bar && !s.show_sort_tabs);
     }
 
     #[test]

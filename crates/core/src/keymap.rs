@@ -18,6 +18,9 @@ pub const SYSTEM_RESERVED: &[&str] = &[
     "Ctrl+Right",
     "Ctrl+Space",
     "Ctrl+Alt+Space",
+    // The app switcher.
+    "Cmd+Tab",
+    "Shift+Cmd+Tab",
 ];
 
 const NAMED_KEYS: &[&str] = &[
@@ -365,6 +368,41 @@ pub static COMMANDS: &[CommandDef] = &[
         available: true,
     },
     CommandDef {
+        id: "cm_command_browser",
+        menu: "Commands",
+        title: "Command browser…",
+        defaults: &[],
+        available: true,
+    },
+    CommandDef {
+        id: "cm_new_tab",
+        menu: "Commands",
+        title: "Open new folder tab",
+        defaults: &["Ctrl+T"],
+        available: true,
+    },
+    CommandDef {
+        id: "cm_close_tab",
+        menu: "Commands",
+        title: "Close folder tab",
+        defaults: &["Ctrl+W"],
+        available: true,
+    },
+    CommandDef {
+        id: "cm_next_tab",
+        menu: "Commands",
+        title: "Next folder tab",
+        defaults: &["Ctrl+Tab"],
+        available: true,
+    },
+    CommandDef {
+        id: "cm_prev_tab",
+        menu: "Commands",
+        title: "Previous folder tab",
+        defaults: &["Ctrl+Shift+Tab"],
+        available: true,
+    },
+    CommandDef {
         id: "cm_hotlist",
         menu: "Commands",
         title: "Directory hotlist",
@@ -561,38 +599,52 @@ pub static COMMANDS: &[CommandDef] = &[
         available: true,
     },
     CommandDef {
+        id: "cm_src_full",
+        menu: "Show",
+        title: "Full (columns)",
+        defaults: &["Ctrl+F2", "Ctrl+Alt+F2"],
+        available: true,
+    },
+    CommandDef {
+        id: "cm_src_thumbs",
+        menu: "Show",
+        title: "Thumbnails",
+        defaults: &["Ctrl+Shift+F1"],
+        available: true,
+    },
+    CommandDef {
         id: "cm_sort_by_name",
         menu: "Show",
         title: "Sort by name",
-        defaults: &["Ctrl+F3"],
+        defaults: &["Ctrl+F3", "Ctrl+Alt+F3"],
         available: true,
     },
     CommandDef {
         id: "cm_sort_by_ext",
         menu: "Show",
         title: "Sort by extension",
-        defaults: &["Ctrl+F4"],
+        defaults: &["Ctrl+F4", "Ctrl+Alt+F4"],
         available: true,
     },
     CommandDef {
         id: "cm_sort_by_date",
         menu: "Show",
         title: "Sort by date/time",
-        defaults: &["Ctrl+F5"],
+        defaults: &["Ctrl+F5", "Ctrl+Alt+F5"],
         available: true,
     },
     CommandDef {
         id: "cm_sort_by_size",
         menu: "Show",
         title: "Sort by size",
-        defaults: &["Ctrl+F6"],
+        defaults: &["Ctrl+F6", "Ctrl+Alt+F6"],
         available: true,
     },
     CommandDef {
         id: "cm_unsorted",
         menu: "Show",
         title: "Unsorted",
-        defaults: &["Ctrl+F7"],
+        defaults: &["Ctrl+F7", "Ctrl+Alt+F7"],
         available: true,
     },
     CommandDef {
@@ -878,9 +930,18 @@ mod tests {
             k.system_conflicts(&def),
             vec![("Ctrl+Up".to_string(), "cm_parent".to_string())]
         );
-        // Command as Ctrl: TC Ctrl+Up is Cmd+Up, which macOS leaves alone ...
+        // Command as Ctrl: TC Ctrl+Up is Cmd+Up, which macOS leaves alone, but the folder
+        // tab keys Ctrl+Tab / Ctrl+Shift+Tab become the app switcher ...
         let cmd = mods(MacKey::Option, MacKey::Command);
-        assert!(k.system_conflicts(&cmd).is_empty());
+        let mut got = k.system_conflicts(&cmd);
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("Ctrl+Shift+Tab".to_string(), "cm_prev_tab".to_string()),
+                ("Ctrl+Tab".to_string(), "cm_next_tab".to_string()),
+            ]
+        );
         // ... and Control as Alt makes TC Alt+Up the reserved Control+Up (and the default
         // Alt+Left/Right/Down of the folder history too).
         k.bind(&c("Alt+Up"), "cm_root");

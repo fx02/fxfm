@@ -163,9 +163,9 @@ pub fn display_name(entry: &Entry) -> String {
     }
 }
 
-const ARCHIVE_EXT: [&str; 16] = [
+const ARCHIVE_EXT: [&str; 18] = [
     "zip", "tar", "tgz", "gz", "7z", "bz2", "xz", "rar", "tbz2", "txz", "iso", "zst", "tzst",
-    "jar", "apk", "whl",
+    "jar", "apk", "whl", "cab", "img",
 ];
 const MEDIA_EXT: [&str; 11] = [
     "mp4", "mkv", "mov", "avi", "webm", "mp3", "flac", "wav", "m4a", "ogg", "aac",

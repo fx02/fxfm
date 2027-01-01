@@ -1,52 +1,51 @@
-# What am I missing — notes (2026-12-25)
+# What am I missing — notes (2026-12-31)
 
-Target: fxfm local `rust-only` at `ae733c1` (0.1.41, tag `v0.1.41` plus later commits), focus on the
-native Slint shell (`crates/native`) that is about to replace the Tauri/webview build. Public clone
-fx02/fxfm `main` at `505fa1e` (0.1.40); latest GitHub release v0.1.37 (Tauri), from `gh release list`.
-Previous report: 2026-11-27 (9 gaps, Tauri build), reconciled in the report.
+Target: fxfm local `rust-only` at `24778da` (0.1.43, unreleased; 18 commits after tag `v0.1.42`).
+Since 0.1.42 the GitHub releases ship the native Slint build (`crates/native`). Previous report:
+2026-12-25 (12 gaps, at `ae733c1`), reconciled in the report.
 
 ## Sources read
 
-- Plan of record: `docs/superpowers/specs/2026-12-04-rust-native-ui-design.md` (phase 10: parity, review,
+- Plan of record: `docs/superpowers/specs/2026-12-04-rust-native-ui-design.md`, phase 10 (lines 69-70:
   switch releases to native, remove `ui/` and Tauri).
 - `README.md`, `docs/MANUAL.md`, `docs/DEVELOPMENT.md`, `docs/ROADMAP.md` (Next and open sections).
-- `docs/superpowers/critique/2026-12-18-native-ui/UI_CRITIQUE_REPORT.md` (G1 accessibility).
-- Native sources: `crates/native/src/*.rs`, `crates/native/ui/*.slint`.
-- Git: commits since the 0.1.40 bump `6a4f0f5` (24), the last review-fix commit `5005b82`.
+- `crates/native/src/*.rs` (dnd, viewer, hotcfg, connect, app), `Cargo.toml` workspace members.
+- Git: `git log v0.1.42..HEAD`, the last commit of each screenshot, `crates/core/src/remote/sftp.rs` history.
+- Independent review of 0.1.43 (`review-0145.md` in the session scratchpad): lows L1, L2, L5 left open.
 
 ## Evidence routes per gap
 
-1. Docs describe the webview build: MANUAL.md:32 (WebKitGTK 4.1 requirement), :289 (Statistics lists
-   WebKit processes), :295 (PDF in a WKWebView iframe); DEVELOPMENT.md:16-17 ("not released"). Route 2:
-   `scripts/linux/native-deb.sh` Depends has no WebKitGTK; `crates/native/src/tools.rs` Statistics
-   samples fxfm's own process; `crates/native/src/viewer.rs` draws PDF pages (macOS) itself.
-2. Linux drag-out: MANUAL.md:272 promises dragging into other applications with no Linux exception.
-   Route 1: `crates/native/src/dnd.rs:9-11` ("Dragging out to other apps is macOS only"). Route 2:
-   no GTK drag source in `crates/native` (`grep -n "drag_begin\|gtk" crates/native/src`).
-3. Switch not done: spec line 69-70. Route 1: `gh release list` (v0.1.37 Latest, Tauri). Route 2:
-   `src-tauri/` and `ui/` still in the tree and still packaged by `scripts/build-macos.sh`.
-4. Unreviewed changes: `git log 5005b82..HEAD` = 23 commits after the last review fixes, including a new
-   C dependency (`zstd`, d18efe6), GTK init/pump on Linux (9d78f69), archive kind from content (ae733c1).
-   Spec phase 10 and the project rule require an independent review before a release or push.
-5. Linux unverified: ROADMAP "Linux" (containers only); amd64 smoke cannot run on Apple silicon
-   (DEVELOPMENT.md:44); the Linux packages were built before d18efe6 added `zstd-sys` (C).
-6. Flaky SFTP tests: earlier session, 3 runs of `cargo test -p fxfm-core`, `sftp_file_ops_roundtrip`
-   and `stalled_server_times_out` (crates/core/src/remote/sftp.rs:1214, :1342) failed in two; today's
-   run passed (492 passed). Not reproduced on demand.
-7. Accessibility: `grep -c accessible- crates/native/ui/*.slint` = 0; ROADMAP Next; critique G1.
-8. Linux PDF: MANUAL.md:295 "On Linux the native build shows only the Quick Look button"; the webview
-   build showed the PDF (WebKitGTK iframe). Route 2: `crates/backend/src/pdf.rs` is macOS-only
-   (CGPDFDocument).
-9. Real-server checks: ROADMAP "Servers", "SMB shares", "Drag & drop".
-10. RAR / UDF: ROADMAP "Disc images and archives"; RAR decision asked twice, unanswered.
-11. UI-flow tests: `crates/ui-model` 268 tests and 31 tests in `crates/native/src`, but `app.rs`
-    (key dispatch, dialogs, panels) is covered only by screen tests run by hand.
-12. In-app help: native Help has About, Keyboard shortcuts (`cm_help_keys`, app.rs:1199) and Statistics;
-    the rest is only in MANUAL.
+1. ROADMAP still describes the webview: ROADMAP.md:26 and :38 ("the JavaScript strings it passed
+   through"), :46 ("Drag out starts a GTK drag from the page's mouse press"). Route 2: the native shell
+   has no JavaScript (`grep -rln javascript crates/native/src` finds nothing), and `crates/native/src/dnd.rs:11`
+   says dragging out to other apps is macOS only. MANUAL.md:53 already says so for Linux.
+2. README screenshots out of date: `docs/screenshots/servers.png` last changed 2026-11-27 (webview build);
+   `fonts.png` 2026-12-25, before Options became pages (`bd54305`, forms.slint last changed 2026-12-30).
+   Route 2: README.md:12 and :14 show both. The 0.1.42 hand-over promised a native servers shot before the
+   next release.
+3. Tauri shell not removed: spec lines 69-70. Route 1: `src-tauri/` and `ui/` exist, `Cargo.toml:3` keeps
+   `src-tauri` as a workspace member. Route 2: DEVELOPMENT.md:22-24 and :42 still describe the Tauri
+   shell and `scripts/build-macos.sh` (`cargo tauri build`).
+4. Linux amd64 never run: DEVELOPMENT.md:46 (amd64 smoke does not run on Apple silicon); the 0.1.42
+   amd64 package was published without a start. ROADMAP.md:44-45 (containers only).
+5. Linux drag-out: `crates/native/src/dnd.rs:9-11`; MANUAL.md:53-54 ("not yet out of fxfm into other apps").
+6. Linux PDF: MANUAL.md:313 ("On Linux the viewer shows only that button"); `crates/backend/src/pdf.rs`
+   is macOS only. The webview build rendered PDFs on Linux.
+7. VoiceOver never tried: ROADMAP.md:7 ("still to do: a check with VoiceOver itself").
+8. SFTP tests: no change to `sftp.rs` since 0.1.22; `cargo test -p fxfm-core sftp` passed today (15),
+   the two failures of 2026-12-23 were not reproduced.
+9. Real-server checks: ROADMAP.md:21 (Keychain), :24 (domain login), :42 (file promise name).
+10. RAR / UDF: ROADMAP.md:29, :31.
+11. ROADMAP open items: server thumbnails (:6), Find text encodings/hex/inside archives (:16).
+12. UI-flow tests: `app.rs` dispatch and dialogs are checked only by hand-run screen tests (48 native
+    unit tests, 269 ui-model tests).
+13. In-app help: native Help offers About, Keyboard shortcuts (`cm_help_keys`, app.rs:1242) and
+    Statistics; Sync, Branch view, Undo, archives, Thumbnails are in MANUAL only.
 
 ## Dimensions with no supported gap
 
-- Security / privacy: none found. Checked: no new secret handling since the 0.1.40 publish scan; the new
-  `zstd` crate is the crates.io binding; archive content sniffing reads at most 512 bytes plus a 66 KB tail.
-- Performance: native idle 103-135 MB measured in smoke tests (was ~400 MB in the webview build).
-  Listing a `.bz2/.xz/.zst` decompresses it once (documented in MANUAL, by design).
+- Security / privacy: none found. Passwords in `connect.rs` are `Zeroizing<String>`; no new secret
+  handling since the 0.1.42 publish scan; thumbnails of archive entries go through `materialize` and the
+  temp copy is removed (`thumbview.rs` test `pictures_come_out_of_archives_and_the_copy_goes`).
+- Performance: native idle 100-117 MB in the 0.1.43 smoke tests; the thumbnail cache is bounded
+  (48 MB, 4000 entries).

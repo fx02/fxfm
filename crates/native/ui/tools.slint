@@ -393,3 +393,136 @@ export component MultiRenameDialog inherits Rectangle {
         }
     }
 }
+
+/// One command of the command browser.
+export struct CmdRow {
+    title: string,
+    menu: string,
+    id: string,
+    keys: string,
+}
+
+/// Command browser (TC's cm_CommandBrowser): every command, filtered by the typed text.
+export struct CmdInfo {
+    open: bool,
+    rows: [CmdRow],
+    sel: int,
+    count: string,
+}
+
+export component CommandBrowser inherits Rectangle {
+    in property <CmdInfo> info;
+    in property <length> font;
+    in-out property <string> filter;
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback edited(string);
+    callback pick(int);
+    /// "run" or "close".
+    callback act(string);
+    public function focus-it() {
+        fe.focus();
+        fe.select-all();
+    }
+    property <length> row-h: root.font * 1.6;
+    property <int> shown: 14;
+    background: #00000040;
+    TouchArea { }
+    FocusScope {
+        x: (root.width - cbox.width) / 2;
+        y: max(10px, (root.height - cbox.height) / 3);
+        width: cbox.width;
+        height: cbox.height;
+        capture-key-pressed(e) => {
+            if (root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
+                return accept;
+            }
+            reject
+        }
+        cbox := Rectangle {
+            width: min(760px, root.width - 40px);
+            height: cl.preferred-height;
+            background: Theme.chrome;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000080;
+            cl := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text { text: "Command browser"; color: Theme.text; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Find:"; color: Theme.text; vertical-alignment: center; }
+                    fe := Field {
+                        text <=> root.filter;
+                        placeholder-text: "part of a name, menu, cm_ name or key";
+                        edited(t) => { root.edited(t); }
+                    }
+                    Text { text: root.info.count; color: Theme.border; vertical-alignment: center; }
+                }
+                Rectangle {
+                    height: root.shown * root.row-h + 2px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.field;
+                    if root.info.rows.length == 0: Text {
+                        text: "No command matches.";
+                        color: Theme.border;
+                    }
+                    fl := Flickable {
+                        accessible-role: AccessibleRole.list;
+                        accessible-label: "Commands";
+                        accessible-item-count: root.info.rows.length;
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        content-height: root.info.rows.length * root.row-h;
+                        for r[i] in root.info.rows: Rectangle {
+                            y: i * root.row-h;
+                            height: root.row-h;
+                            accessible-role: list-item;
+                            accessible-label: r.title + (r.keys != "" ? ", " + r.keys : "");
+                            accessible-description: r.menu + ", " + r.id;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: i == root.info.sel;
+                            accessible-item-index: i;
+                            accessible-action-default => { root.pick(i); root.act("run"); }
+                            background: i == root.info.sel ? Theme.active : transparent;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 12px;
+                                Text { accessible-role: none; text: r.title; color: i == root.info.sel ? #ffffff : Theme.text; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                Text { accessible-role: none; text: r.menu; color: i == root.info.sel ? #ffffff : Theme.border; width: 8 * root.font; overflow: elide; vertical-alignment: center; }
+                                Text { accessible-role: none; text: r.id; color: i == root.info.sel ? #ffffff : Theme.border; width: 13 * root.font; overflow: elide; vertical-alignment: center; }
+                                Text { accessible-role: none; text: r.keys; color: i == root.info.sel ? #ffffff : Theme.text; width: 9 * root.font; overflow: elide; vertical-alignment: center; }
+                            }
+                            TouchArea {
+                                clicked => { root.pick(i); }
+                                double-clicked => { root.pick(i); root.act("run"); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    DlgBtn { label: "Run"; focused: true; enabled: root.info.rows.length > 0; clicked => { root.act("run"); } }
+                    DlgBtn { label: "Close"; clicked => { root.act("close"); } }
+                }
+            }
+        }
+    }
+    // Keeps the chosen row in view as the keys move it.
+    property <int> sel: root.info.sel;
+    changed sel => {
+        if (root.info.sel >= 0) {
+            if (root.info.sel * root.row-h < -fl.content-y) {
+                fl.content-y = -root.info.sel * root.row-h;
+            } else if ((root.info.sel + 1) * root.row-h > -fl.content-y + fl.height) {
+                fl.content-y = -((root.info.sel + 1) * root.row-h - fl.height);
+            }
+        }
+    }
+}

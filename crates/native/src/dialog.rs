@@ -92,6 +92,20 @@ pub const ROWS: [&str; 64] = [
     "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63",
 ];
 
+/// A table row as one spoken line: `Head: cell, Head: cell`, empty cells left out.
+fn table_row_label(head: &[String], cells: &[String]) -> String {
+    cells
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.trim().is_empty())
+        .map(|(i, c)| match head.get(i).filter(|h| !h.is_empty()) {
+            Some(h) => format!("{h}: {c}"),
+            None => c.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn yes_no() -> Vec<Btn> {
     vec![Btn::new("Yes", Some("yes")), Btn::new("No", None)]
 }
@@ -327,6 +341,7 @@ impl App {
                 t.rows
                     .iter()
                     .map(|r| TableRow {
+                        label: table_row_label(&t.head, r).into(),
                         cells: ModelRc::new(VecModel::from(
                             r.iter()
                                 .map(|c| SharedString::from(c.as_str()))
@@ -364,5 +379,18 @@ impl App {
         });
         let target = if self.dialogs.focus < 0 { 1 } else { 2 };
         Some((target, sel))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_rows_read_with_their_heads() {
+        let head = ["Name".to_string(), "Size".to_string(), String::new()];
+        let row = ["a.txt".to_string(), String::new(), "x".to_string()];
+        assert_eq!(table_row_label(&head, &row), "Name: a.txt, x");
+        assert_eq!(table_row_label(&[], &row), "a.txt, x");
     }
 }

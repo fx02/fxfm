@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::keys::SlintMods;
 use crate::OptInfo;
 use fxfm_backend::api;
-use fxfm_core::config::{EditorConfig, Settings};
+use fxfm_core::config::{EditorConfig, Settings, THUMB_SIZES};
 use fxfm_ui_model::audio::{output_options, OutputDevice, OutputOption};
 use fxfm_ui_model::contextmenu::CONTEXT_ITEMS;
 use fxfm_ui_model::icons::{icon_style, FOLDER_ICONS, ICON_STYLES};
@@ -203,6 +203,7 @@ impl App {
             "dialog-family" => w.dialog_font_family = o.fonts.get(i).cloned().unwrap_or_default(),
             "install-font" => self.opt_install_font(),
             "icons" => w.icons = ICON_STYLES.get(i).map_or("finder", |s| s.0).to_string(),
+            "thumbs" => w.thumb_size = THUMB_SIZES.get(i).copied().unwrap_or(0),
             "folder" => {
                 w.folder_icon = match FOLDER_ICONS.get(i) {
                     Some((id, _)) if *id != "GenericFolderIcon" => id.to_string(),
@@ -410,6 +411,17 @@ impl App {
             folder_names: strings(FOLDER_ICONS.iter().map(|s| s.1.to_string())),
             folder: folder as i32,
             folder_on: style == "finder" && !cfg!(target_os = "linux"),
+            thumb_names: strings(THUMB_SIZES.iter().map(|&n| match n {
+                0 => format!(
+                    "Follow the file list font ({} pt)",
+                    (w.list_font_px() * 6.0).round()
+                ),
+                n => format!("{n} pt"),
+            })),
+            thumb: THUMB_SIZES
+                .iter()
+                .position(|&n| n == w.thumb_size)
+                .unwrap_or(0) as i32,
             linux: cfg!(target_os = "linux"),
             cmdline: w.show_command_line,
             fkeys: w.show_fkey_bar,

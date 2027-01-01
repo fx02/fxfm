@@ -5,6 +5,41 @@ independent reviews: core crate, Tauri layer, UI) plus a lead recheck of finding
 Assumed load: one user on one Mac, folders with 50k+ items, multi-GB files, flaky servers/shares.
 Scales: shared lifecycle scale (severity, effort, risk).
 
+## Polish pass 2026-12-31 (native UI, 0.1.43 candidate)
+
+Baseline `24778da` (see AUDIT_NOTES.md). Three independent read-only reviews (native core files,
+native dialogs, docs against the native build) and one review of the new archive code
+(`47712da..2b8eac1`). Findings verified in the code before each fix.
+
+| # | Finding | Severity | Status | Evidence |
+|---|---|---|---|---|
+| P1 | With both panels in thumbnails, one panel's fetch dropped the other's queued pictures | high | **fixed** | `thumbview.rs` keeps keys the other panel shows (`62d0b53`) |
+| P2 | F2 queue started the next item (or went idle) while a server connection was asked for; a refused connection never called back | high | **fixed** | `ops.rs` queue continues only from `then`; refused connect reports back (`da7af6e`) |
+| P3 | Master password form (Options → Storage) did not get the keys | high | **fixed** | focus order in `app.rs` (`d8c0cda`) |
+| P4 | DEVELOPMENT Build / Linux packages described the Tauri build | high | **fixed** | `6ada8d1` |
+| P5 | RAR hard-link / file-copy entries resolved against the process cwd (copy or chmod of user files) | high (security) | **fixed** | `extract_with_base` into a temp tree (`7bb7231`) |
+| P6 | UDF: a symlink's extents could request far more memory than the image (abort); directory buffers multiplied with depth | high | **fixed** | `read_extents` limit, recursion after drop (`4cc8761`) |
+| P7 | Ctrl+Z undid whichever operation was last when answered | medium | **fixed** | `undo_seq` (`6441239`) |
+| P8 | A finished job cleared marks in the folder the panel showed by then | medium | **fixed** | `Job.source_at` (`661ebb7`) |
+| P9 | Marking several folders sized only the last | medium | **fixed** | per-panel size queue (`03ccdb3`) |
+| P10 | Dragging 50k marked items was O(n·m) on the UI thread | medium | **fixed** | sets in `dnd.rs`, `results.rs` (`2e8dc3a`) |
+| P11 | F3 decoded images (and HEIC via sips) on the UI thread | medium | **fixed** | worker decode, test `decode_image_gives_rgba_pixels` (`b231393`) |
+| P12 | Shares… reused a typed password for another host and never asked again after a wrong one | medium | **fixed** | keyed by `user@host:port`, forgotten on failure (`b237494`) |
+| P13 | Synchronize dirs: Stop did nothing while the jobs ran | medium | **fixed** | `w.job` / `w.stopping` (`b616af6`) |
+| P14 | MANUAL listed HEIC for Linux | medium | **fixed** | `6ada8d1` |
+| P15 | Unsafe RAR link aborted the whole extraction; DOS attributes read as Unix types | medium | **fixed** | `7bb7231`, test `rar_mode_ignores_dos_attributes` |
+| P16 | Ctrl+PgDn inside an archive blocked the UI thread and asked no password; a non-archive server copy stayed tracked | medium | **fixed** | `ed04f9f` (the whole server file is still downloaded before the check) |
+| P17 | Archive text search: O(n²) grouping; NOT containing listed unread entries | medium | **fixed** | `9ab4bc2` (one extract pass per duplicate base name remains, `shortcut:` in code) |
+| P18 | color() panicked on non-ASCII values | nice | **fixed** | test `color_takes_hex_and_never_panics` (`bacc842`) |
+| P19 | Paste-copy names and F7's "new folder" check ignored hidden/filtered items | nice | **fixed** | `raw()` (`1b68020`) |
+| P20 | Save password tick reset after a wrong password | nice | **fixed** | `1487ce9` |
+| P21 | Webview leftovers in MANUAL/ROADMAP; ISO descriptors after the terminator; embedded UDF sizes; RAR missing-volume message | nice | **fixed** | `df4394a`, `4cc8761`, `92ef233` |
+| P22 | F3 on a server file gives no feedback while it downloads | nice | deferred | UX; route: evolve |
+| P23 | A tab whose listing failed loses its location | nice | deferred | route: polish |
+| P24 | Multi-rename failures are dropped once its window is closed; a partial Undo cannot be retried | nice | deferred | route: polish |
+| P25 | OK with an empty mask in the colour rule dialog does nothing visible | nice | deferred | route: polish |
+| P26 | `FXFM_KEYLOG` (debug only, opt-in) logs typed characters | nice | deferred | only with the variable set; route: polish |
+
 ## Status
 
 | # | Finding | Severity | Effort | Status | Evidence |

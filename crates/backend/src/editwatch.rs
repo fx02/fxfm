@@ -505,6 +505,31 @@ impl EditWatch {
         self.save_manifest();
     }
 
+    /// The newest copy registered for `location`, if any.
+    pub fn newest_id(&self, location: &str) -> Option<u64> {
+        self.inner
+            .lock()
+            .iter()
+            .filter(|(_, e)| e.location == location)
+            .map(|(id, _)| *id)
+            .max()
+    }
+
+    /// Stops watching copy `id` and removes its folder: only for a copy just made that no
+    /// editor has seen.
+    pub fn forget_fresh(&self, ctx: &Ctx, id: u64) {
+        let Some(e) = self.inner.lock().remove(&id) else {
+            return;
+        };
+        if let Some(dir) = e.local.parent() {
+            self.unwatch_dir(dir);
+            if dir.starts_with(&self.temp_root) {
+                ctx.cleanup_dir(dir);
+            }
+        }
+        self.save_manifest();
+    }
+
     /// On exit: `exit_cleanup` with the pending copies, holding the manifest lock.
     pub fn exit_cleanup(&self) {
         let _g = self.manifest.lock().unwrap_or_else(|e| e.into_inner());

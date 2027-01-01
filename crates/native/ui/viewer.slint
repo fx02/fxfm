@@ -23,6 +23,30 @@ export struct ViewerInfo {
     sel-c1: int,
 }
 
+/// A small button of the image bar; takes no focus, so the keys stay with the viewer.
+component BarBtn inherits Rectangle {
+    in property <string> label;
+    in property <length> font-size;
+    callback clicked();
+    width: t.preferred-width + 14px;
+    height: t.preferred-height + 2px;
+    border-radius: 3px;
+    background: ta.pressed ? #4a4a4a : ta.has-hover ? #3a3a3a : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    t := Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: root.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 /// A PDF page: its picture once drawn (`ready`), and its height per unit of width.
 export struct PdfPage {
     img: image,
@@ -70,6 +94,28 @@ export component ViewerWindow inherits Window {
     out property <length> page-w: max(100px, min(pf.width - 40px, 1400px));
     /// The PDF was scrolled or resized: draw the pages now in view.
     callback pdf-moved();
+    /// Image zoom: 0 fits the picture into the window (never enlarged), else the scale of
+    /// one picture pixel per point.
+    in property <float> zoom;
+    out property <float> shown-zoom: root.zoom > 0 ? root.zoom
+        : min(1.0, min(imgf.width / max(1px, root.picture.width * 1px), imgf.height / max(1px, root.picture.height * 1px)));
+    out property <length> img-view-w: imgf.width;
+    out property <length> img-view-h: imgf.height;
+    in-out property <length> img-x <=> imgf.content-x;
+    in-out property <length> img-y <=> imgf.content-y;
+    /// The point of the picture kept in the middle of the view (0..1 of its width and
+    /// height) when the zoom or the window's size changes.
+    in-out property <float> focus-x: 0.5;
+    in-out property <float> focus-y: 0.5;
+    function recenter() {
+        imgf.content-x = -max(0px, min(root.focus-x * imgf.content-width - imgf.width / 2, imgf.content-width - imgf.width));
+        imgf.content-y = -max(0px, min(root.focus-y * imgf.content-height - imgf.height / 2, imgf.content-height - imgf.height));
+    }
+    changed shown-zoom => { root.recenter(); }
+    changed img-view-w => { root.recenter(); }
+    changed img-view-h => { root.recenter(); }
+    /// A button of the image bar: "out", "in", "fit", "actual", "center", "save".
+    callback image-cmd(string);
     changed pdf-y => { root.pdf-moved(); }
     changed pdf-view-w => { root.pdf-moved(); }
     changed pdf-view-h => { root.pdf-moved(); }
@@ -102,6 +148,9 @@ export component ViewerWindow inherits Window {
                     height: parent.height;
                     for line[i] in root.lines: Rectangle {
                         height: root.line-h;
+                        accessible-role: list-item;
+                        accessible-label: line;
+                        accessible-item-index: i;
                         min-width: root.info.max-chars * root.char-w + 20px;
                         background: i == root.info.hl-row ? #1c2f4d : transparent;
                         if i == root.info.hl-row: Rectangle {
@@ -131,6 +180,7 @@ export component ViewerWindow inherits Window {
                             }
                         }
                         Text {
+                            accessible-role: none;
                             x: 10px;
                             text: line;
                             color: #ffffff;
@@ -140,13 +190,22 @@ export component ViewerWindow inherits Window {
                         }
                     }
                 }
-                if root.info.kind == 1: Image {
-                    source: root.picture;
-                    image-fit: contain;
-                    width: min(parent.width, root.picture.width * 1px);
-                    height: min(parent.height, root.picture.height * 1px);
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+                imgf := Flickable {
+                    visible: root.info.kind == 1;
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: max(self.width, root.picture.width * 1px * root.shown-zoom);
+                    content-height: max(self.height, root.picture.height * 1px * root.shown-zoom);
+                    Image {
+                        accessible-role: image;
+                        accessible-label: root.caption;
+                        source: root.picture;
+                        image-fit: fill;
+                        width: root.picture.width * 1px * root.shown-zoom;
+                        height: root.picture.height * 1px * root.shown-zoom;
+                        x: max(0px, (imgf.width - self.width) / 2);
+                        y: max(0px, (imgf.height - self.height) / 2);
+                    }
                 }
                 Rectangle {
                     visible: root.info.kind == 2;
@@ -212,11 +271,40 @@ export component ViewerWindow inherits Window {
             }
         }
         Rectangle {
-            height: st.preferred-height + 6px;
+            // Never from `st` or `bar`: both show the zoom, which follows the view's height, which
+            // this bar's height takes away (a binding loop).
+            height: bar-line.preferred-height + 8px;
+            bar-line := Text {
+                visible: false;
+                text: "Mg";
+                font-size: root.chrome-font;
+            }
             background: Theme.chrome;
+            bar := HorizontalLayout {
+                visible: root.info.kind == 1;
+                x: parent.width - self.preferred-width - 6px;
+                width: self.preferred-width;
+                y: 0;
+                height: parent.height;
+                alignment: end;
+                spacing: 2px;
+                Text {
+                    text: round(root.shown-zoom * 100) + "%";
+                    color: Theme.text;
+                    font-size: root.chrome-font;
+                    vertical-alignment: center;
+                }
+                Rectangle { width: 6px; }
+                BarBtn { label: "−"; font-size: root.chrome-font; clicked => { root.image-cmd("out"); } }
+                BarBtn { label: "+"; font-size: root.chrome-font; clicked => { root.image-cmd("in"); } }
+                BarBtn { label: "Fit"; font-size: root.chrome-font; clicked => { root.image-cmd("fit"); } }
+                BarBtn { label: "100%"; font-size: root.chrome-font; clicked => { root.image-cmd("actual"); } }
+                BarBtn { label: "Center"; font-size: root.chrome-font; clicked => { root.image-cmd("center"); } }
+                BarBtn { label: "Save position"; font-size: root.chrome-font; clicked => { root.image-cmd("save"); } }
+            }
             st := Text {
                 x: 10px;
-                width: parent.width - 20px;
+                width: parent.width - 20px - (root.info.kind == 1 ? bar.preferred-width + 6px : 0px);
                 text: root.info.status;
                 color: Theme.text;
                 font-size: root.chrome-font;

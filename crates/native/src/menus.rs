@@ -22,6 +22,15 @@ impl App {
         let (x, y, _, h) = self.list_rect(i);
         let p = self.panel_ref(i);
         let top = self.side_top(i);
+        if self.thumbs(i) {
+            // Under the cursor tile's picture, a little in from its left edge.
+            let g = self.grid(i);
+            let k = p.cursor.saturating_sub(top).min(g.page() - 1);
+            return (
+                x + (k % g.cols) as f32 * g.tile_w + 12.0,
+                y + (k / g.cols + 1) as f32 * g.tile_h,
+            );
+        }
         let rows = ((h / self.row_h).floor() as usize).max(1);
         let row = p.cursor.saturating_sub(top).min(rows - 1);
         (x + 24.0, y + (row + 1) as f32 * self.row_h)
@@ -146,11 +155,10 @@ impl App {
                 .clone()
                 .unwrap_or_else(|| join_location(&p.location, &e.entry.name))
         });
-        // Open with, Quick Look and Show in Finder need a file on this computer.
-        let local = path
-            .as_deref()
-            .is_some_and(|p| parse_remote(p).is_none() && archive_of(p).is_none());
+        // Show in Finder needs a file on this computer (for an archive item: its archive).
+        let local = path.as_deref().is_some_and(|p| parse_remote(p).is_none());
         let network = local
+            && path.as_deref().is_some_and(|p| archive_of(p).is_none())
             && path.as_deref().is_some_and(|p| {
                 disk_for(&self.volumes, p).is_some_and(|v| v.kind == VolumeKind::Network)
             });
@@ -185,10 +193,16 @@ impl App {
             let path = path.unwrap_or_default();
             match id {
                 "open" => app.enter_side(i),
-                "open_with" => app.open_with_menu(path, at),
-                "quick_look" => app.quick_look(path),
+                // An archive or server item is copied out first, as Enter does.
+                "open_with" => app.with_local_copy(i, path, false, move |app, local| {
+                    app.open_with_menu(local, at)
+                }),
+                "quick_look" => {
+                    app.with_local_copy(i, path, false, |app, local| app.quick_look(local))
+                }
                 "show_in_finder" => {
-                    if let Err(e) = openwith::show_in_finder(&path) {
+                    let shown = archive_of(&path).unwrap_or(path);
+                    if let Err(e) = openwith::show_in_finder(&shown) {
                         app.show_message(format!(
                             "{}: {e}",
                             fxfm_ui_model::keys::SHOW_IN_FILE_MANAGER

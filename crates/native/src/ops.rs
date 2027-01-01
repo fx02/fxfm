@@ -21,7 +21,9 @@ use fxfm_ui_model::format::{format_k, group_thousands};
 use fxfm_ui_model::icons::is_local_folder;
 use fxfm_ui_model::layout::{jobs_strip, JobProgress, RunningJob};
 use fxfm_ui_model::listing::{format_date, local_utc_offset};
-use fxfm_ui_model::location::{join_location, last_component, parent_location, parse_remote};
+use fxfm_ui_model::location::{
+    is_remote, join_location, last_component, parent_location, parse_remote,
+};
 use fxfm_ui_model::operations::{
     copy_name, copy_target_default, operation_paths, operation_sources, rename_selection,
     suggest_rename, ALREADY_HERE,
@@ -47,8 +49,10 @@ pub(crate) struct Job {
     /// The progress window may show (300 ms after the start).
     pub(crate) view: bool,
     cancelling: bool,
-    /// The panel whose marks go when the job ran to the end.
+    /// The panel whose marks go when the job ran to the end, and the folder it showed then
+    /// (marks of another folder it shows by then stay).
     source: Option<usize>,
+    source_at: Option<String>,
     follow_up: Option<Vec<String>>,
     /// "File exists" is answered Overwrite all without asking (Synchronize dirs confirmed it).
     overwrite: bool,
@@ -91,6 +95,8 @@ pub(crate) struct Ops {
     next_seq: u64,
     queue_busy: bool,
     last_undo: Option<Undo>,
+    /// Bumped whenever `last_undo` is set, so a question asked about one undo cannot run a newer one.
+    undo_seq: u64,
     clip: Option<Clip>,
     last_mask: Option<String>,
     /// When Quit asked last: a second Quit within a few seconds quits without asking.
@@ -156,7 +162,7 @@ fn entry_named<'a>(
     p: &'a fxfm_ui_model::panel::Panel,
     name: &str,
 ) -> Option<&'a fxfm_core::listing::Entry> {
-    p.entries
+    p.raw()
         .iter()
         .find(|e| !e.up && e.entry.name == name)
         .map(|e| &e.entry)
@@ -239,6 +245,13 @@ impl App {
             return self.connect_servers(servers, move |app, ok| {
                 if ok {
                     app.run_job_with(req, source, background, overwrite, then);
+                } else {
+                    // Callers waiting on `then` (the F2 queue, Synchronize dirs) go on.
+                    let done = JobDone {
+                        summary: None,
+                        error: Some("not connected".into()),
+                    };
+                    then(app, &done);
                 }
             });
         }
@@ -255,6 +268,7 @@ impl App {
                 view: false,
                 cancelling: false,
                 source,
+                source_at: source.map(|s| self.panel_ref(s).location.clone()),
                 follow_up: None,
                 overwrite,
                 then: Some(Box::new(then)),
@@ -309,6 +323,7 @@ impl App {
                 view: false,
                 cancelling: false,
                 source: None,
+                source_at: None,
                 follow_up: None,
                 overwrite: false,
                 then: Some(Box::new(then)),
@@ -380,6 +395,7 @@ impl App {
             } else {
                 "move"
             };
+            self.ops.undo_seq += 1;
             self.ops.last_undo = Some(Undo {
                 what: what.into(),
                 plan: UndoPlan {
@@ -390,7 +406,9 @@ impl App {
         }
         if job_succeeded(&done) {
             if let Some(s) = job.source {
-                self.panel_mut(s).clear_marks();
+                if job.source_at.as_deref() == Some(self.panel_ref(s).location.as_str()) {
+                    self.panel_mut(s).clear_marks();
+                }
             }
         }
         self.refresh_all();
@@ -477,20 +495,33 @@ impl App {
             )
         };
         let target = s("target");
-        let lines = vec![
+        let source = s("source");
+        let mut lines = vec![
             target.clone(),
             line("Source", n("sourceSize"), n("sourceMtime")),
             line("Target", n("targetSize"), n("targetMtime")),
         ];
-        let buttons = vec![
+        let compared = s("compare");
+        if !compared.is_empty() {
+            lines.push(compared);
+        }
+        // TC's Compare: only for two local files, and once.
+        let comparable = s("compare").is_empty()
+            && [&source, &target]
+                .iter()
+                .all(|p| !is_remote(p) && std::path::Path::new(p.as_str()).is_file());
+        let mut buttons = vec![
             Btn::new("Overwrite", Some("overwrite")),
             Btn::new("Overwrite all", Some("overwriteAll")),
             Btn::new("Skip", Some("skip")),
             Btn::new("Skip all", Some("skipAll")),
             Btn::new("Overwrite older", Some("overwriteAllOlder")),
             Btn::new("Rename", Some("rename")),
-            Btn::new("Cancel", Some("cancel")),
         ];
+        if comparable {
+            buttons.push(Btn::new("Compare", Some("compare")));
+        }
+        buttons.push(Btn::new("Cancel", Some("cancel")));
         let mut spec = Spec::new("File exists", lines, buttons);
         spec.job = Some(id);
         self.ask(spec, move |app, a| {
@@ -499,6 +530,7 @@ impl App {
             }
             let answer = match a.value {
                 Some("rename") => return app.ask_rename(id, target, info),
+                Some("compare") => return app.compare_conflict(id, source, target, info),
                 Some("overwrite") => ConflictAnswer::Overwrite,
                 Some("overwriteAll") => ConflictAnswer::OverwriteAll,
                 Some("skip") => ConflictAnswer::Skip,
@@ -507,6 +539,28 @@ impl App {
                 _ => ConflictAnswer::Cancel,
             };
             api::answer_conflict(&app.state, id, answer);
+        });
+    }
+
+    /// Compares the two files byte by byte off the UI thread, then asks again with the
+    /// result as a line of the question.
+    fn compare_conflict(&mut self, id: u64, source: String, target: String, mut info: Value) {
+        self.show_message(format!("Comparing {}…", last_component(&target)));
+        std::thread::spawn(move || {
+            let text = match first_difference(&source, &target) {
+                Ok(None) => "Contents: identical".to_string(),
+                Ok(Some(at)) => format!(
+                    "Contents: differ (first at byte {})",
+                    group_thousands(at as i64)
+                ),
+                Err(e) => format!("Contents: cannot compare ({e})"),
+            };
+            info["compare"] = Value::String(text);
+            crate::app::later(move |app| {
+                if app.ops.jobs.contains_key(&id) {
+                    app.ask_conflict(id, info);
+                }
+            });
         });
     }
 
@@ -847,15 +901,11 @@ impl App {
         };
         self.ops.queue_busy = true;
         let kind = q.kind.clone();
+        // The next item starts from `then`, also when a server connection is asked for first
+        // and refused (`run_job_with`).
         self.transfer(&kind, q.paths, q.cwd, q.target, None, true, |app, _| {
             app.run_queue();
         });
-        // Refused before it started (a server): go on with the next one.
-        if self.ops.jobs.is_empty() && !self.ops.queued.is_empty() {
-            self.run_queue();
-        } else if self.ops.jobs.is_empty() {
-            self.ops.queue_busy = false;
-        }
     }
 
     // ------------------------------------------------------------------ F8
@@ -948,6 +998,7 @@ impl App {
                             .rev()
                             .map(|i| join_location(&dir, &parts[..i].join("/")))
                             .collect();
+                        app.ops.undo_seq += 1;
                         app.ops.last_undo = Some(Undo {
                             what: format!("new folder \"{name}\""),
                             plan: UndoPlan {
@@ -1061,6 +1112,7 @@ impl App {
                                 return;
                             }
                             if is_local_folder(&dir) {
+                                app.ops.undo_seq += 1;
                                 app.ops.last_undo = Some(Undo {
                                     what: format!("rename of \"{name}\""),
                                     plan: UndoPlan {
@@ -1117,6 +1169,7 @@ impl App {
             return;
         };
         let n = u.plan.moves.len() + u.plan.remove_dirs.len();
+        let asked = self.ops.undo_seq;
         let lines = vec![
             format!("Undo the last {}?", u.what),
             format!("{n} item(s) go back where they were. Nothing is overwritten."),
@@ -1124,6 +1177,10 @@ impl App {
         self.ask(Spec::new("Undo", lines, yes_no()), move |app, a| {
             if a.value != Some("yes") {
                 return;
+            }
+            // Another operation finished while asking: its undo is not the one confirmed.
+            if app.ops.undo_seq != asked {
+                return app.show_message("Not undone: another operation finished meanwhile".into());
             }
             let Some(u) = app.ops.last_undo.take() else {
                 return;
@@ -1256,8 +1313,9 @@ impl App {
         }
         let x = items.remove(0);
         let p = self.panel_ref(a);
+        // Every name in the folder, also hidden or filtered out ones.
         let taken: HashSet<String> = p
-            .entries
+            .raw()
             .iter()
             .filter(|e| !e.up)
             .map(|e| e.entry.name.clone())
@@ -1358,6 +1416,41 @@ impl App {
     }
 }
 
+/// Offset of the first byte where two files differ (a shorter file differs at its end),
+/// None when they are identical.
+fn first_difference(a: &str, b: &str) -> std::io::Result<Option<u64>> {
+    use std::io::Read;
+    let mut fa = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(a)?);
+    let mut fb = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(b)?);
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    let mut at = 0u64;
+    loop {
+        let na = read_full(&mut fa, &mut ba)?;
+        let nb = read_full(&mut fb, &mut bb)?;
+        let n = na.min(nb);
+        if let Some(i) = ba[..n].iter().zip(&bb[..n]).position(|(x, y)| x != y) {
+            return Ok(Some(at + i as u64));
+        }
+        if na != nb {
+            return Ok(Some(at + n as u64));
+        }
+        if na == 0 {
+            return Ok(None);
+        }
+        at += n as u64;
+    }
+    fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut got = 0;
+        while got < buf.len() {
+            match r.read(&mut buf[got..])? {
+                0 => break,
+                k => got += k,
+            }
+        }
+        Ok(got)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1385,5 +1478,30 @@ mod tests {
         assert_eq!(ratio(1, 0), 0.0);
         assert_eq!(count_text(&["x".into()]), "\"x\"");
         assert_eq!(count_text(&["x".into(), "y".into()]), "2 file(s)");
+    }
+
+    #[test]
+    fn first_difference_finds_the_byte() {
+        let dir = std::env::temp_dir().join(format!("fxfm-cmp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = |n: &str, d: &[u8]| {
+            let p = dir.join(n);
+            std::fs::write(&p, d).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut other = big.clone();
+        other[150_001] ^= 1;
+        let (a, b, c, d) = (
+            w("a", &big),
+            w("b", &big),
+            w("c", &other),
+            w("d", &big[..70_000]),
+        );
+        assert_eq!(super::first_difference(&a, &b).unwrap(), None);
+        assert_eq!(super::first_difference(&a, &c).unwrap(), Some(150_001));
+        assert_eq!(super::first_difference(&a, &d).unwrap(), Some(70_000));
+        assert!(super::first_difference(&a, "/nonexistent/x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

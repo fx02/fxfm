@@ -3,6 +3,7 @@
 
 mod app;
 mod archive;
+mod cmdbrowse;
 mod colorcfg;
 mod connect;
 mod dialog;
@@ -30,6 +31,8 @@ mod srvcfg;
 mod srvedit;
 mod storage;
 mod syncdirs;
+mod tabs;
+mod thumbview;
 mod tools;
 mod viewer;
 

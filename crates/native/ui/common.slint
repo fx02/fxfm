@@ -38,7 +38,13 @@ export component DlgBtn inherits FocusScope {
     callback clicked();
     // A click presses it without taking the focus (macOS buttons; the field keeps its keys).
     focus-on-click: false;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.tip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
     min-width: max(80px, bt.preferred-width + 20px);
+    preferred-width: self.min-width;
     height: bt.preferred-height + 8px;
     key-pressed(e) => {
         if (e.text == " ") {
@@ -62,7 +68,7 @@ export component DlgBtn inherits FocusScope {
         border-color: root.focused ? Theme.active : Theme.border;
         background: bta.pressed ? Theme.hover : (bta.has-hover ? Theme.field : Theme.chrome);
     }
-    bt := Text { text: root.label; color: Theme.text; opacity: root.enabled ? 1 : 0.4; }
+    bt := Text { accessible-role: none; text: root.label; color: Theme.text; opacity: root.enabled ? 1 : 0.4; horizontal-alignment: center; vertical-alignment: center; }
     bta := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
@@ -77,6 +83,12 @@ export component Radio inherits FocusScope {
     callback clicked();
     focus-on-click: false;
     horizontal-stretch: 0;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checked: root.checked;
+    accessible-checkable: true;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
     key-pressed(e) => {
         if (e.text == " ") {
             root.clicked();
@@ -103,7 +115,7 @@ export component Radio inherits FocusScope {
                 background: Theme.active;
             }
         }
-        Text { text: root.text; color: Theme.text; vertical-alignment: center; }
+        Text { accessible-role: none; text: root.text; color: Theme.text; vertical-alignment: center; }
     }
     TouchArea { clicked => { root.clicked(); } }
 }
@@ -208,10 +220,10 @@ export component Combo inherits Rectangle {
         list-fs := FocusScope {
             property <int> hi: root.current-index;
             function show-hi() {
-                if self.hi * root.row-h < -sv.viewport-y {
-                    sv.viewport-y = -self.hi * root.row-h;
-                } else if (self.hi + 1) * root.row-h > -sv.viewport-y + sv.visible-height {
-                    sv.viewport-y = -((self.hi + 1) * root.row-h - sv.visible-height);
+                if self.hi * root.row-h < -sv.content-y {
+                    sv.content-y = -self.hi * root.row-h;
+                } else if (self.hi + 1) * root.row-h > -sv.content-y + sv.visible-height {
+                    sv.content-y = -((self.hi + 1) * root.row-h - sv.visible-height);
                 }
             }
             function move(i: int) {
@@ -220,7 +232,7 @@ export component Combo inherits Rectangle {
             }
             init => {
                 self.hi = root.current-index;
-                sv.viewport-y = -max(0, self.hi - root.rows / 2) * root.row-h;
+                sv.content-y = -max(0, self.hi - root.rows / 2) * root.row-h;
                 self.show-hi();
             }
             key-pressed(event) => {

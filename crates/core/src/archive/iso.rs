@@ -2,8 +2,8 @@
 //!
 //! Only the directory records are read: the path tables are not needed. Rock Ridge on the
 //! primary tree wins (POSIX names, modes, links), then a Joliet tree (long Unicode names),
-//! then the plain primary tree. UDF is not read: a disc that only carries UDF content shows
-//! its ISO 9660 part (often a single README).
+//! then the plain primary tree. A UDF volume, when the image has one, is read instead
+//! (`udf.rs`).
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -47,14 +47,29 @@ fn le32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
-struct Image {
+pub(super) struct Image {
     f: File,
     len: u64,
     block: u64,
 }
 
 impl Image {
-    fn read_at(&mut self, off: u64, len: u64, path: &Path) -> Result<Vec<u8>, ArchiveError> {
+    pub(super) fn open(path: &Path) -> Result<Image, ArchiveError> {
+        let f = File::open(path).map_err(|e| io_err(&e, path))?;
+        let len = f.metadata().map_err(|e| io_err(&e, path))?.len();
+        Ok(Image {
+            f,
+            len,
+            block: SECTOR,
+        })
+    }
+
+    pub(super) fn read_at(
+        &mut self,
+        off: u64,
+        len: u64,
+        path: &Path,
+    ) -> Result<Vec<u8>, ArchiveError> {
         if off.checked_add(len).is_none_or(|end| end > self.len) {
             return Err(corrupt("ISO image is truncated"));
         }
@@ -112,7 +127,7 @@ const FLAG_ASSOCIATED: u8 = 0x04;
 const FLAG_MULTI: u8 = 0x80;
 
 /// Days from 1970-01-01 to `y-m-d` (proleptic Gregorian).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(super) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -512,40 +527,42 @@ impl Walker<'_> {
 
 /// Reads every entry of the image at `path`.
 pub(crate) fn walk(path: &Path) -> Result<Vec<IsoEntry>, ArchiveError> {
-    let f = File::open(path).map_err(|e| io_err(&e, path))?;
-    let len = f.metadata().map_err(|e| io_err(&e, path))?.len();
-    let mut img = Image {
-        f,
-        len,
-        block: SECTOR,
-    };
+    let mut img = Image::open(path)?;
+    let len = img.len;
     let mut primary: Option<Vec<u8>> = None;
     let mut joliet: Option<Vec<u8>> = None;
     let mut udf = false;
+    // After the terminator only the UDF recognition sequence counts (file data may follow).
+    let mut ended = false;
     for i in 16..16 + 64u64 {
         if (i + 1) * SECTOR > len {
             break;
         }
         let vd = img.read_at(i * SECTOR, SECTOR, path)?;
         match &vd[1..6] {
+            b"CD001" if ended => {}
+            b"CD001" if vd[0] == 255 => ended = true,
             b"CD001" => match vd[0] {
                 1 if primary.is_none() => primary = Some(vd),
                 2 if matches!(&vd[88..91], b"%/@" | b"%/C" | b"%/E") && joliet.is_none() => {
                     joliet = Some(vd)
                 }
-                255 => break,
+                // The UDF recognition sequence of a hybrid disc follows the terminator.
                 _ => {}
             },
             b"BEA01" | b"NSR02" | b"NSR03" | b"TEA01" => udf = true,
             _ => {}
         }
     }
+    // UDF holds the whole tree when present (DVDs, Windows install images keep only a README
+    // in their ISO 9660 part); an UDF volume this reader cannot read falls back to ISO 9660.
+    let udf_err = match udf.then(|| super::udf::walk(path)) {
+        Some(Ok(entries)) if !entries.is_empty() => return Ok(entries),
+        Some(Err(e)) => Some(e),
+        _ => None,
+    };
     let Some(pvd) = primary else {
-        return Err(if udf {
-            ArchiveError::Unsupported("UDF disc images are not supported".into())
-        } else {
-            corrupt("not an ISO 9660 image")
-        });
+        return Err(udf_err.unwrap_or_else(|| corrupt("not an ISO 9660 image")));
     };
     let block = u16::from_le_bytes([pvd[128], pvd[129]]) as u64;
     img.block = if matches!(block, 512 | 1024 | 2048) {

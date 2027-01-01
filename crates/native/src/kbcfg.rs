@@ -260,7 +260,8 @@ impl App {
         let rows: Vec<KbRow> = key_rows(COMMANDS, &self.keymap)
             .into_iter()
             .map(|r| KbRow {
-                label: r.label.into(),
+                // The name the command line runs (TC's cm_ names).
+                label: format!("{}  ({})", r.label, r.id).into(),
                 keys: ModelRc::new(VecModel::from(
                     r.keys
                         .iter()

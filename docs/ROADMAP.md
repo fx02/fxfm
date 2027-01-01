@@ -1,27 +1,18 @@
 # fxfm roadmap
 
 ## Next
-- **Options as pages, as in TC's Configuration** (owner's request, 2026-12-26; for 0.1.43): a tree of
-  pages on the left (Layout, Display, Fonts, Colors, Icons, Operations, Editor/Viewer, Keys,
-  Search…) and only the chosen page on the right, instead of one long scrolling page.
 
 From the UI critique (docs/critique/UI_CRITIQUE_REPORT.md), not started:
-- Folder tabs per panel.
-- Thumbnails.
-- Screen-reader labels (VoiceOver).
-
-From the native UI critique (docs/superpowers/critique/2026-12-18-native-ui/UI_CRITIQUE_REPORT.md), not started:
-- Run a command by name: `cm_` commands on the command line and a command browser (TC `cm_CommandBrowser`).
-- Compare in the "File exists" question (TC: More options → Compare).
+- Thumbnails: pictures of files on servers (each would be a download).
+- Screen-reader labels (VoiceOver): buttons, radio buttons, fields, drop-down lists, the panel rows, popup menus, the command browser, dialog tables and the viewer's lines carry roles and labels; still to do: a check with VoiceOver itself.
 
 ## Right-click menu
-- Open with, Quick Look and Show in Finder work on local files only (an archive or server item would first need a temporary copy).
 
 ## Synchronize dirs
 - No saved comparisons; by content only for local files.
 
 ## Search
-- Find files text options still missing: other encodings (ANSI code pages), hex, regular expressions, searching inside archives.
+- Find files text options still missing: other encodings (ANSI code pages), hex.
 - A full rebuild briefly holds two indexes in memory (about 2x RAM) while the new one replaces the old. By design: dropping the old index first would leave searches without results for the whole scan.
 
 ## Servers (after plan 3)
@@ -31,19 +22,21 @@ From the native UI critique (docs/superpowers/critique/2026-12-18-native-ui/UI_C
 - **Domain login needs a check on the real domain share**: NetFS gets only the bare user name and the domain travels in the URL (`DOMAIN;user@host`); since 2026-11-21 a rejected domain login is tried once more with no user argument at all. Kerberos (*Use the Kerberos ticket*) and *Shares…* (`smbutil view` on a pseudo-terminal) also still need a check against a real server.
 - NetBIOS discovery asks only the local /24 (or smaller) network of each interface, never a VPN; a Windows firewall that blocks UDP 137 (the default for the Public network profile) or NetBIOS over TCP/IP turned off hides the computer, and then only typing its name or address helps. Workgroup/domain browsing (the master browser list) is not done.
 - Cancel while mounting only stops waiting: NetFS cannot be interrupted from fxfm, so the mount may still finish in the background (the drive then shows up as mounted; the typed password is not kept or saved, and no panel moves).
-- The password is handed to NetFS as a CFString, which cannot be wiped; the JavaScript strings it passed through live until garbage collection.
+- The password is handed to NetFS as a CFString, which cannot be wiped; the copies the dialog's text field (Slint) keeps cannot be wiped either.
+
+## Quick search
+- Wildcard `*` and matching inside the name are not supported yet (only the start of a name).
 
 ## Disc images and archives
-- ISO images are read-only and only ISO 9660 (Rock Ridge, Joliet) is read: UDF (newer Windows install images keep their files only there) is not.
+- ISO and RAR are read-only (no writer). A UDF image with a metadata partition (UDF 2.50+, Blu-ray) or blocks other than 2048 bytes is read as ISO 9660 only.
 - Other disk images if needed: .dmg (macOS only, through hdiutil), .vhd/.vmdk/.img (partitions plus NTFS/FAT/ext inside).
-- RAR cannot be read (Enter opens it with the default application; Ctrl+PgDn says it is not supported).
-- Ctrl+PgDn by content works on local files only, not on servers or on files inside an archive.
+- A RAR archive whose file names are encrypted cannot be listed (its password is asked only for entries).
 
 ## Audio (F3)
 - WAV codecs other than PCM/float/A-law/mu-law/MS and IMA ADPCM/GSM 6.10/MP3 (e.g. G.726) are reported as unsupported; not planned.
 
 ## Pack files (Alt+F5)
-- The password is wiped on the Rust side; the JavaScript strings it passed through cannot be wiped and live until garbage collection.
+- The password is wiped in fxfm's own memory; the copies the dialog's text field (Slint) keeps cannot be wiped.
 
 ## Drag & drop
 - A file promise dropped where an item with the same name exists is written as `name 2.ext` beside it (never overwritten, no question). Whether Finder shows that new name at once needs a check with a real drag.
@@ -51,9 +44,10 @@ From the native UI critique (docs/superpowers/critique/2026-12-18-native-ui/UI_C
 
 ## Linux
 - Built and tested in containers only (unit tests, a start under Xvfb); every desktop feature (Secret Service, gvfs mounting, clipboard and drag with a file manager, Sushi, icon theme) still needs a check on a real Debian/Ubuntu desktop.
-- Drag out starts a GTK drag from the page's mouse press; on Wayland a drag without a fresh event may not start.
+- Dragging out of fxfm into other apps works on macOS only: the native shell has no GTK drag source yet.
 
 ## Done
+- **Archives everywhere** (2026-12-31): RAR read with the UnRAR library (every version, solid, passwords; read-only); the UDF tree of disc images (newer Windows install images), also in hybrid ISO/UDF images; Ctrl+PgDn by content inside archives and on servers; Open with and Quick Look on archive and server items through a temporary copy (Show in Finder shows the archive); Find files' Containing text reads files inside archives with *Inside archives* checked; sort keys also on Ctrl+Alt+F2–F7.
 - **More archive formats** (2026-12-24): `.tar.zst` / `.tzst` (read, write, Alt+F5 TAR.ZST), one compressed file in `.bz2`, `.xz` or `.zst` (read, new content), zip package names (`.jar`, `.war`, `.ear`, `.apk`, `.aab`, `.ipa`, `.xpi`, `.whl`, `.nupkg`, `.vsix`, `.cbz`) open as zip, zip entries compressed with bzip2, LZMA, XZ, Zstandard or PPMd are read, Ctrl+PgDn recognizes zstd, lone bzip2 and lone xz files by content, and an archive whose extension names another format (a gzipped tar named `.tar`) opens as its content.
 - **Native build polish** (2026-12-19): Tab reaches the buttons and radio buttons of the large forms, with a focus ring (Space presses the focused button, Enter still runs the default one); tooltips for cut-off names in the panels and full paths in Find files; Find files columns resizable by the header edges and hideable by a right click on the header (kept in the session); Ctrl+F moves by its title, resizes by its edges, maximizes (double click on the title or the button) and keeps its size; F3 shows PDF pages, drawn as they scroll into view (macOS); Outline and Emoji icon styles; archives on a server open as a tracked local copy (changes offered for upload back, the panel's drive button and Disconnect still count it as the server).
 - **Search index out of memory when unused** (2026-12-04): the index is loaded when Find files opens and freed N seconds after it closes (Options → Search, default 5 s, 0 = always loaded; macOS). Idle fxfm (2.8M entries) drops from ~370 MB to ~180 MB in total; its own process from ~235 MB to ~45 MB.
@@ -97,7 +91,7 @@ From the native UI critique (docs/superpowers/critique/2026-12-18-native-ui/UI_C
 - **SMB at startup and Ctrl+Shift+F** (2026-11-20): saved shares can be mounted when fxfm starts (*Connect at startup*); Ctrl+Shift+F unmounts the share the active panel is on.
 - **Multi-rename (Ctrl+M)** (2026-11-20): name/ext masks ([N], [N2-5], [E], [C], [P], date/time), search and replace (plain or regex), case, counter; live preview with clash checks; safe two-phase renaming (swaps, case-only); undo of the last batch; works in local folders and search result lists.
 - **Find files result list** (2026-11-20): resizable window (size kept; since 2026-11-21 also a maximize button / double-click on the title), Name/Folder/Size/Date header with resizable and hideable columns, tooltips for cut-off names, Cmd/Ctrl+click and Shift selection; Feed to listbox sends the selected results.
-- **Quick search** (2026-11-19): Cmd+letters in the active panel jump to the first name with that start (TC Alt+letters); Up/Down for the other matches, Backspace, Esc or a 3 s pause; keys set in Configuration → Keyboard (Command, Control+Command, Option, letters alone, off). Still open: wildcard `*` and matching inside the name.
+- **Quick search** (2026-11-19): Cmd+letters in the active panel jump to the first name with that start (TC Alt+letters); Up/Down for the other matches, Backspace, Esc or a 3 s pause; keys set in Configuration → Keyboard (Command, Control+Command, Option, letters alone, off).
 - **Search (Alt+F7)** (2026-11-19): Find files by name over fxfm's own index (startup disk, enabled local and network volumes, optional archive entries; FSEvents, first-run prompt, Full Disk Access hint), a current-folder walk when there is no index, results as a panel list (Feed to listbox: F3/F4/F5/F6/F8, drag out), and Configuration → Options → Search.
 - **SMB shares** (2026-11-17): an SMB (network share) connection type in Ctrl+F; macOS mounts the share (NetFS) under /Volumes and the panel opens it as a local folder; saved shares are drives in Alt+F1/Alt+F2 and the drive bar (mounted on pick), and Disconnect runs `diskutil unmount`.
 - **App icon** (2026-11-17): smaller, regular-weight "fxfm" text and a larger, centred pair of panels (`src-tauri/icons/gen_app_icon.py`).

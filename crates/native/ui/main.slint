@@ -3,12 +3,12 @@
 // reports input.
 
 import { Palette, AboutSlint } from "std-widgets.slint";
-import { Theme, DlgBtn, TipBox, Field } from "common.slint";
+import { Theme, DlgBtn, TipBox, Field, Combo } from "common.slint";
 import { ViewerWindow, ViewerInfo } from "viewer.slint";
 import { FindWindow, FindInfo, FindRow } from "find.slint";
 import { SyncWindow, SyncInfo, SyncRow } from "sync.slint";
-import { OpsDialog, OpsInfo, OpRow, ChmodDialog, ChmodInfo, MultiRenameDialog, MrInfo, MrRow } from "tools.slint";
-export { OpsInfo, OpRow, ChmodInfo, MrInfo, MrRow }
+import { CommandBrowser, CmdInfo, CmdRow, OpsDialog, OpsInfo, OpRow, ChmodDialog, ChmodInfo, MultiRenameDialog, MrInfo, MrRow } from "tools.slint";
+export { CmdInfo, CmdRow, OpsInfo, OpRow, ChmodInfo, MrInfo, MrRow }
 export { ViewerWindow, ViewerInfo }
 export { FindWindow, FindInfo, FindRow }
 export { SyncWindow, SyncInfo, SyncRow }
@@ -27,9 +27,11 @@ export struct Row {
     frame: color,
     bold: bool,
     cursor: bool,
-    /// The system's icon (Options → View → Icons: Finder), when it has arrived.
+    /// The system's icon (Options → Display → Icons: Finder), when it has arrived.
     img: image,
     has-img: bool,
+    /// `img` is a picture of the file (thumbnails), not its icon.
+    picture: bool,
 }
 
 export struct Tab {
@@ -47,6 +49,13 @@ export struct Drive {
 /// Everything one panel shows besides its rows.
 export struct PanelInfo {
     active: bool,
+    /// Thumbnails (TC Ctrl+Shift+F1): rows are tiles, `cols` to a line, `tile-w`×`tile-h`
+    /// each, the picture in a `picture`×`picture` square.
+    thumbs: bool,
+    cols: int,
+    tile-w: length,
+    tile-h: length,
+    picture: length,
     /// A drop now would go into this panel: its folder (`drop-row` -1) or that folder row.
     drop-lit: bool,
     drop-row: int,
@@ -56,6 +65,8 @@ export struct PanelInfo {
     free: string,
     cur: string,
     tabs: [Tab],
+    /// Folder tabs (TC); empty while the panel has one.
+    folder-tabs: [Tab],
     unsorted: bool,
     drives: [Drive],
     st-name: string,
@@ -78,6 +89,8 @@ export struct DlgButton {
 
 export struct TableRow {
     cells: [string],
+    /// The cells read as one line (screen readers).
+    label: string,
 }
 
 /// The open question or prompt (one at a time); `table`: rows under the lines, scrolled to
@@ -131,6 +144,8 @@ export struct PlayerInfo {
     codec: string,
     progress: float,
     volume: float,
+    outputs: [string],
+    output: int,
 }
 
 /// A line of a small menu: its text around the underlined accelerator letter, whether it opens
@@ -188,6 +203,9 @@ component PopupLevel inherits Rectangle {
     border-color: Theme.border;
     drop-shadow-blur: 8px;
     drop-shadow-color: #00000060;
+    // VoiceOver: Slint has no menu role; a list of items reads the same way.
+    accessible-role: AccessibleRole.list;
+    accessible-item-count: root.n;
     changed psel => {
         // Keep the highlighted line in view.
         if (self.psel >= 0 && self.psel < self.n) {
@@ -211,23 +229,30 @@ component PopupLevel inherits Rectangle {
             for it[i] in root.lv.items: Rectangle {
                 height: it.sep ? root.sh : root.ih;
                 min-width: pit.preferred-width + 40px;
+                accessible-role: list-item;
+                accessible-label: it.sep ? "" : it.pre + it.accel + it.post + (it.sub ? " ▸" : "");
+                accessible-description: it.tip;
+                accessible-item-selectable: !it.sep;
+                accessible-item-selected: i == root.lv.sel;
+                accessible-item-index: i;
+                accessible-action-default => { root.pick(i); }
                 background: i == root.lv.sel ? Theme.active : transparent;
                 if it.sep: Rectangle { y: 3px; height: 1px; background: Theme.border; }
                 pit := HorizontalLayout {
                     x: 12px;
                     width: self.preferred-width;
                     alignment: start;
-                    Text { text: it.pre; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
+                    Text { accessible-role: none; text: it.pre; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
                     Rectangle {
                         width: acc.preferred-width;
-                        acc := Text { text: it.accel; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
+                        acc := Text { accessible-role: none; text: it.accel; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
                         if it.accel != "": Rectangle {
                             y: parent.height / 2 + root.font * 0.55;
                             height: 1px;
                             background: i == root.lv.sel ? #ffffff : Theme.text;
                         }
                     }
-                    Text { text: it.post; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
+                    Text { accessible-role: none; text: it.post; color: i == root.lv.sel ? #ffffff : Theme.text; font-size: root.font; vertical-alignment: center; }
                 }
                 if it.sub: Text {
                     x: parent.width - 16px;
@@ -396,12 +421,64 @@ component PanelView inherits Rectangle {
     callback row-double(int);
     callback wheel(length);
     callback tab-clicked(int);
+    callback folder-tab(int);
+    callback folder-tab-close(int);
     callback drive-clicked(int);
     callback up();
     callback root-dir();
     callback activate();
+    /// The shown row (or tile) at point x, y of the list; -1: none.
+    function hit(x: length, y: length) -> int {
+        if (root.info.thumbs) {
+            if (x < 0 || y < 0 || x >= root.info.cols * root.info.tile-w) {
+                return -1;
+            }
+            return floor(y / root.info.tile-h) * root.info.cols + floor(x / root.info.tile-w) < root.rows.length
+                ? floor(y / root.info.tile-h) * root.info.cols + floor(x / root.info.tile-w) : -1;
+        }
+        return y / root.row-h < root.rows.length ? floor(y / root.row-h) : -1;
+    }
+    function tile-x(i: int) -> length {
+        return root.info.thumbs ? mod(i, max(1, root.info.cols)) * root.info.tile-w : 0;
+    }
+    function tile-y(i: int) -> length {
+        return root.info.thumbs ? floor(i / max(1, root.info.cols)) * root.info.tile-h : i * root.row-h;
+    }
 
     VerticalLayout {
+        if root.info.folder-tabs.length > 1: HorizontalLayout {
+            padding-left: 2px;
+            padding-right: 2px;
+            padding-top: 2px;
+            spacing: 2px;
+            alignment: start;
+            for t[i] in root.info.folder-tabs: Rectangle {
+                min-width: 4 * root.chrome-font;
+                max-width: 14 * root.chrome-font;
+                preferred-width: ftt.preferred-width + 16px;
+                height: ftt.preferred-height + 6px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: t.on ? (root.info.active ? Theme.active : Theme.soft) : (fta.has-hover ? Theme.hover : Theme.chrome);
+                ftt := Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: t.label;
+                    color: t.on && root.info.active ? #ffffff : Theme.text;
+                    font-family: root.main-family;
+                    font-size: root.chrome-font;
+                    font-weight: t.on ? 700 : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                fta := TouchArea {
+                    clicked => { root.folder-tab(i); }
+                    double-clicked => { root.folder-tab-close(i); }
+                    if t.tip != "": Tooltip { TipBox { text: t.tip; } }
+                }
+            }
+        }
         if root.show-drives: HorizontalLayout {
             padding: 3px;
             spacing: 4px;
@@ -506,9 +583,20 @@ component PanelView inherits Rectangle {
             vertical-stretch: 1;
             background: root.list-bg;
             clip: true;
+            // VoiceOver: the panel is a list named after its folder, each row an item.
+            accessible-role: AccessibleRole.list;
+            accessible-label: root.info.cur;
+            accessible-item-count: root.rows.length;
             for r[i] in root.rows: Rectangle {
-                y: i * root.row-h;
-                height: root.row-h;
+                x: root.tile-x(i);
+                y: root.tile-y(i);
+                width: root.info.thumbs ? root.info.tile-w : parent.width;
+                height: root.info.thumbs ? root.info.tile-h : root.row-h;
+                accessible-role: list-item;
+                accessible-label: r.text;
+                accessible-item-selectable: true;
+                accessible-item-selected: r.cursor;
+                accessible-item-index: i;
                 background: r.bg;
                 border-width: r.outline == 1 ? 1px : 0;
                 border-color: r.frame;
@@ -527,12 +615,47 @@ component PanelView inherits Rectangle {
                         x: parent.width - 1px; y: k * 4px; width: 1px; height: 2px; background: #808080;
                     }
                 }
-                if r.cursor && root.info.active: Rectangle {
+                if r.cursor && root.info.active && !root.info.thumbs: Rectangle {
                     x: 0;
                     width: 4px;
                     background: Theme.active;
                 }
-                HorizontalLayout {
+                // A tile: the picture (or a large icon) over its name.
+                if root.info.thumbs: Rectangle {
+                    if !r.has-img: Icon {
+                        kind: r.icon;
+                        style: root.icon-style;
+                        fg: r.fg;
+                        size: root.info.picture * 0.6;
+                        x: (parent.width - self.size) / 2;
+                        y: 4px + (root.info.picture - self.size) / 2;
+                    }
+                    // A picture fills the square; a system icon keeps the vector icons' size.
+                    if r.has-img: Image {
+                        source: r.img;
+                        width: r.picture ? root.info.picture : root.info.picture * 0.6;
+                        height: self.width;
+                        x: (parent.width - self.width) / 2;
+                        y: 4px + (root.info.picture - self.height) / 2;
+                        image-fit: contain;
+                    }
+                    Text {
+                        accessible-role: none;
+                        x: 4px;
+                        y: root.info.picture + 6px;
+                        width: parent.width - 8px;
+                        height: root.row-h;
+                        text: r.text;
+                        color: r.fg;
+                        font-family: root.list-font;
+                        font-size: root.font-size;
+                        font-weight: r.bold ? 700 : 400;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if !root.info.thumbs: HorizontalLayout {
                     padding-left: 6px;
                     padding-right: 6px;
                     spacing: root.font-size * 0.25;
@@ -554,6 +677,7 @@ component PanelView inherits Rectangle {
                         }
                     }
                     nt := Text {
+                        accessible-role: none;
                         text: r.text;
                         color: r.fg;
                         font-family: root.list-font;
@@ -571,7 +695,7 @@ component PanelView inherits Rectangle {
             }
             // The row under the pointer, and whether its name is cut off (the name cell is the
             // row less its padding, icon and spacing).
-            property <int> hover-row: ta.has-hover && ta.mouse-y / root.row-h < root.rows.length ? floor(ta.mouse-y / root.row-h) : -1;
+            property <int> hover-row: ta.has-hover ? root.hit(ta.mouse-x, ta.mouse-y) : -1;
             hover-probe := Text {
                 visible: false;
                 text: list.hover-row >= 0 ? root.rows[list.hover-row].text : "";
@@ -582,7 +706,7 @@ component PanelView inherits Rectangle {
             ta := TouchArea {
                 // A cut-off name shows whole (TC); plain text, not markdown. On this area, not on
                 // the rows: it lies over them and takes the pointer.
-                if list.hover-row >= 0 && hover-probe.preferred-width > list.width - 12px - root.font-size * 1.35: Tooltip {
+                if list.hover-row >= 0 && hover-probe.preferred-width > (root.info.thumbs ? root.info.tile-w - 8px : list.width - 12px - root.font-size * 1.35): Tooltip {
                     Rectangle {
                         background: Theme.tip;
                         border-width: 1px;
@@ -600,18 +724,18 @@ component PanelView inherits Rectangle {
                     if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                         root.activate();
                         root.row-menu(
-                            self.mouse-y / root.row-h < root.rows.length ? floor(self.mouse-y / root.row-h) : -1,
+                            root.hit(self.mouse-x, self.mouse-y),
                             self.absolute-position.x + self.mouse-x,
                             self.absolute-position.y + self.mouse-y);
                     }
                     if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                         root.press-x = self.mouse-x;
                         root.press-y = self.mouse-y;
-                        root.press-row = self.mouse-y / root.row-h < root.rows.length ? floor(self.mouse-y / root.row-h) : -1;
+                        root.press-row = root.hit(self.mouse-x, self.mouse-y);
                         root.activate();
                         // Ctrl+click (Cmd+click too) marks one row, Shift+click a range (TC).
                         root.row-pressed(
-                            self.mouse-y / root.row-h < root.rows.length ? floor(self.mouse-y / root.row-h) : -1,
+                            root.hit(self.mouse-x, self.mouse-y),
                             e.modifiers.control || e.modifiers.meta,
                             e.modifiers.shift);
                     }
@@ -626,8 +750,8 @@ component PanelView inherits Rectangle {
                     }
                 }
                 double-clicked => {
-                    if (self.mouse-y / root.row-h < root.rows.length) {
-                        root.row-double(floor(self.mouse-y / root.row-h));
+                    if (root.hit(self.mouse-x, self.mouse-y) >= 0) {
+                        root.row-double(root.hit(self.mouse-x, self.mouse-y));
                     }
                 }
                 scroll-event(e) => {
@@ -637,8 +761,10 @@ component PanelView inherits Rectangle {
             }
             // Where a drop would go (webview: the panel outline and the folder row).
             if root.info.drop-lit && root.info.drop-row >= 0: Rectangle {
-                y: root.info.drop-row * root.row-h;
-                height: root.row-h;
+                x: root.tile-x(root.info.drop-row);
+                y: root.tile-y(root.info.drop-row);
+                width: root.info.thumbs ? root.info.tile-w : parent.width;
+                height: root.info.thumbs ? root.info.tile-h : root.row-h;
                 border-width: 2px;
                 border-color: Theme.active;
             }
@@ -649,7 +775,9 @@ component PanelView inherits Rectangle {
             // F2: the name edited in place over its row (webview renameInline).
             FocusScope {
                 visible: root.info.rename-row >= 0;
-                y: max(0, root.info.rename-row) * root.row-h;
+                x: root.tile-x(max(0, root.info.rename-row));
+                y: root.tile-y(max(0, root.info.rename-row)) + (root.info.thumbs ? root.info.picture + 6px : 0);
+                width: root.info.thumbs ? root.info.tile-w : parent.width;
                 height: root.row-h;
                 capture-key-pressed(e) => {
                     if (root.rename-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta)) {
@@ -672,12 +800,14 @@ component PanelView inherits Rectangle {
             }
         }
         if root.show-foot: Rectangle {
-            height: st.preferred-height + 6px;
+            height: st.preferred-height;
             // A narrow panel cuts its status line instead of drawing into the other panel.
             clip: true;
             st := HorizontalLayout {
                 padding-left: 6px;
                 padding-right: 6px;
+                padding-top: 3px;
+                padding-bottom: 3px;
                 spacing: 20px;
                 Text {
                     text: root.info.st-name;
@@ -832,6 +962,8 @@ export component MainWindow inherits Window {
     callback row-drag(int, int);
     callback wheel(int, length);
     callback tab-clicked(int, int);
+    callback folder-tab(int, int);
+    callback folder-tab-close(int, int);
     callback drive-clicked(int, int);
     callback up(int);
     callback root-dir(int);
@@ -974,6 +1106,12 @@ export component MainWindow inherits Window {
     callback chmod-act(string);
     in property <OpsInfo> opsdlg;
     callback ops-key(string, bool, bool, bool, bool) -> bool;
+    in property <CmdInfo> cmdb;
+    in-out property <string> cmdb-filter;
+    callback cmdb-key(string, bool, bool, bool, bool) -> bool;
+    callback cmdb-edited(string);
+    callback cmdb-pick(int);
+    callback cmdb-act(string);
     callback ops-pick(int);
     callback ops-act(string);
     in property <PlayerInfo> player;
@@ -981,6 +1119,7 @@ export component MainWindow inherits Window {
     callback player-close();
     callback player-seek(float);
     callback player-volume(float, bool);
+    callback player-output(int);
     callback strip-clear();
 
     // On macOS the system menu bar: About, Services, Hide and Quit go to the application menu.
@@ -1071,6 +1210,8 @@ export component MainWindow inherits Window {
             chd.focus-it();
         } else if (root.focus-target == 19) {
             mrd.focus-it();
+        } else if (root.focus-target == 22) {
+            cbd.focus-it();
         } else {
             fs.focus();
         }
@@ -1123,6 +1264,8 @@ export component MainWindow inherits Window {
                     rename-focused(on) => { root.field-focused(20, on); }
                     wheel(d) => { root.wheel(0, d); }
                     tab-clicked(i) => { root.tab-clicked(0, i); fs.focus(); }
+                    folder-tab(i) => { root.folder-tab(0, i); fs.focus(); }
+                    folder-tab-close(i) => { root.folder-tab-close(0, i); fs.focus(); }
                     drive-clicked(i) => { root.drive-clicked(0, i); fs.focus(); }
                     up => { root.up(0); fs.focus(); }
                     root-dir => { root.root-dir(0); fs.focus(); }
@@ -1176,6 +1319,8 @@ export component MainWindow inherits Window {
                     rename-focused(on) => { root.field-focused(21, on); }
                     wheel(d) => { root.wheel(1, d); }
                     tab-clicked(i) => { root.tab-clicked(1, i); fs.focus(); }
+                    folder-tab(i) => { root.folder-tab(1, i); fs.focus(); }
+                    folder-tab-close(i) => { root.folder-tab-close(1, i); fs.focus(); }
                     drive-clicked(i) => { root.drive-clicked(1, i); fs.focus(); }
                     up => { root.up(1); fs.focus(); }
                     root-dir => { root.root-dir(1); fs.focus(); }
@@ -1226,11 +1371,14 @@ export component MainWindow inherits Window {
                 mt := Text { font-family: root.main-family; font-size: root.chrome-font; x: 6px; text: root.message; color: root.message-error ? Theme.error : Theme.text; vertical-alignment: center; }
             }
             if root.player.open: Rectangle {
-                height: plt.preferred-height + 4px;
+                // Room for the output list when it shows.
+                height: root.player.outputs.length > 1 ? max(plt.preferred-height + 12px, 30px) : plt.preferred-height + 4px;
                 border-width: 1px;
                 border-color: Theme.border;
                 background: Theme.chrome;
                 HorizontalLayout {
+                    padding-top: root.player.outputs.length > 1 ? 2px : 0px;
+                    padding-bottom: root.player.outputs.length > 1 ? 2px : 0px;
                     padding-left: 6px;
                     padding-right: 6px;
                     spacing: 10px;
@@ -1277,6 +1425,14 @@ export component MainWindow inherits Window {
                         sk := TouchArea {
                             clicked => { root.player-seek(self.mouse-x / self.width); }
                         }
+                    }
+                    if root.player.outputs.length > 1: Combo {
+                        width: 180px;
+                        horizontal-stretch: 0;
+                        model: root.player.outputs;
+                        index: root.player.output;
+                        accessible-label: "Sound output";
+                        selected => { root.player-output(self.current-index); }
                     }
                     Rectangle {
                         width: 80px;
@@ -1603,6 +1759,16 @@ export component MainWindow inherits Window {
         edited(t) => { root.chmod-edited(t); }
         act(w) => { root.chmod-act(w); }
     }
+    cbd := CommandBrowser {
+        visible: root.cmdb.open;
+        info: root.cmdb;
+        font: root.chrome-font;
+        filter <=> root.cmdb-filter;
+        key(t, c, a, s, m) => { return root.cmdb-key(t, c, a, s, m); }
+        edited(t) => { root.cmdb-edited(t); }
+        pick(i) => { root.cmdb-pick(i); }
+        act(w) => { root.cmdb-act(w); }
+    }
     opd := OpsDialog {
         visible: root.opsdlg.open;
         info: root.opsdlg;
@@ -1639,7 +1805,8 @@ export component MainWindow inherits Window {
             reject
         }
         dbox := Rectangle {
-            width: min(root.dialog.table.length > 0 ? 760px : 600px, root.width - 40px);
+            // Never narrower than its buttons (File exists has eight).
+            width: min(max(root.dialog.table.length > 0 ? 760px : 600px, brow.preferred-width + 24px), root.width - 40px);
             height: dl.preferred-height;
             background: Theme.chrome;
             border-width: root.dialog.danger ? 2px : 1px;
@@ -1673,11 +1840,17 @@ export component MainWindow inherits Window {
                         content-height: parent.rh * root.dialog.table.length;
                         property <int> top: root.dialog.table-top;
                         changed top => { self.content-y = -self.top * parent.rh; }
+                        accessible-role: list;
                         VerticalLayout {
-                            for r in root.dialog.table: HorizontalLayout {
+                            for r[ri] in root.dialog.table: Rectangle {
                                 height: root.chrome-font * 1.5;
+                                accessible-role: list-item;
+                                accessible-label: r.label;
+                                accessible-item-index: ri;
+                                HorizontalLayout {
                                 spacing: 12px;
                                 for c[i] in r.cells: Text {
+                                    accessible-role: none;
                                     text: c;
                                     color: Theme.text;
                                     overflow: elide;
@@ -1685,6 +1858,7 @@ export component MainWindow inherits Window {
                                     min-width: root.dialog.table-widths[i] > 0 ? root.dialog.table-widths[i] * root.chrome-font : 0px;
                                     max-width: root.dialog.table-widths[i] > 0 ? root.dialog.table-widths[i] * root.chrome-font : 100000px;
                                     horizontal-stretch: root.dialog.table-widths[i] > 0 ? 0 : 1;
+                                }
                                 }
                             }
                         }
@@ -1723,7 +1897,7 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                HorizontalLayout {
+                brow := HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
                     for b[i] in root.dialog.buttons: DlgBtn {

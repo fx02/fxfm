@@ -69,6 +69,9 @@ pub struct SyncWin {
     picked: BTreeSet<usize>,
     anchor: usize,
     busy: bool,
+    /// The synchronize job running now, and whether Stop was pressed while the jobs ran.
+    job: Option<u64>,
+    stopping: bool,
     /// A comparison ran (Press Compare. before).
     compared: bool,
     status: String,
@@ -224,6 +227,8 @@ impl App {
             slint::CloseRequestResponse::HideWindow
         });
         let w = SyncWin {
+            job: None,
+            stopping: false,
             ui,
             left,
             right,
@@ -456,7 +461,14 @@ impl App {
             return;
         };
         if w.busy {
-            fxfm_backend::dirsync::sync_cancel();
+            // While the jobs run, Stop ends the current one and starts no more.
+            // (No job id yet while a server connection is asked for: none starts after it.)
+            w.stopping = true;
+            if let Some(id) = w.job {
+                self.cancel_job(id);
+            } else {
+                fxfm_backend::dirsync::sync_cancel();
+            }
             return;
         }
         w.busy = true;
@@ -829,6 +841,7 @@ impl App {
             })
             .collect();
         w.busy = true;
+        w.stopping = false;
         w.set_status("Synchronizing in the main window…".into(), false);
         self.sync_paint();
         self.focus_window();
@@ -837,17 +850,32 @@ impl App {
     }
 
     fn sync_next_job(&mut self, mut jobs: Vec<JobRequest>, ok: usize, n: usize) {
-        if jobs.is_empty() {
+        let stopping = self.sync.win.as_ref().is_some_and(|w| w.stopping);
+        if jobs.is_empty() || stopping {
             return self.sync_jobs_done(ok, n);
         }
         let req = jobs.remove(0);
+        let before = self.ops.order.last().copied();
         self.run_job_overwrite(req, move |app, done| {
+            if let Some(w) = app.sync.win.as_mut() {
+                w.job = None;
+            }
             if job_succeeded(done) {
                 app.sync_next_job(jobs, ok + 1, n);
             } else {
                 app.sync_jobs_done(ok, n);
             }
         });
+        // None while a server connection is asked for first.
+        let started = self
+            .ops
+            .order
+            .last()
+            .copied()
+            .filter(|id| Some(*id) != before);
+        if let Some(w) = self.sync.win.as_mut() {
+            w.job = started;
+        }
     }
 
     fn sync_jobs_done(&mut self, ok: usize, n: usize) {
@@ -856,6 +884,8 @@ impl App {
             return;
         };
         w.busy = false;
+        w.job = None;
+        w.stopping = false;
         w.after_note = (ok < n).then(|| format!("Stopped after {ok} of {n} job(s)."));
         use slint::winit_030::WinitWindowAccessor;
         w.ui.window().with_winit_window(|w| w.focus_window());

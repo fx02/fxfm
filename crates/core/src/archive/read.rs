@@ -37,6 +37,8 @@ pub fn read_index(path: &Path, kind: ArchiveKind) -> Result<ArchiveIndex, Archiv
         k @ (ArchiveKind::Bz2 | ArchiveKind::Xz | ArchiveKind::Zst) => read_single(path, k)?,
         ArchiveKind::SevenZ => read_7z(path)?,
         ArchiveKind::Iso => read_iso(path)?,
+        ArchiveKind::Rar => read_rar(path)?,
+        ArchiveKind::Cab => read_cab(path)?,
     };
     Ok(ArchiveIndex::build(raw))
 }
@@ -455,6 +457,128 @@ fn read_iso(path: &Path) -> Result<Vec<IndexEntry>, ArchiveError> {
     Ok(raw)
 }
 
+fn rar_err(e: unrar::error::UnrarError, path: &Path) -> ArchiveError {
+    use unrar::error::Code;
+    match e.code {
+        Code::MissingPassword => ArchiveError::PasswordRequired,
+        Code::BadPassword => ArchiveError::WrongPassword,
+        // Also a missing next volume of a multi-volume archive.
+        Code::EOpen => ArchiveError::Io(format!(
+            "Cannot open {} (or its next volume)",
+            path.display()
+        )),
+        Code::UnknownFormat => {
+            ArchiveError::Unsupported(format!("{}: unknown RAR format", path.display()))
+        }
+        _ => ArchiveError::Corrupt(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Unix type and permission bits of a RAR entry. Archives made on Windows carry DOS
+/// attributes instead, some of whose bits look like Unix types (0x2000 "not content indexed"
+/// reads as a character device), so only a file, link or (for a folder) folder type counts.
+fn rar_mode(h: &unrar::FileHeader) -> Option<u32> {
+    unix_rar_mode(h.file_attr, h.is_directory())
+}
+
+fn unix_rar_mode(attr: u32, is_dir: bool) -> Option<u32> {
+    let kind = attr & 0o170000;
+    let ok =
+        attr < 0o200000 && (kind == 0o100000 || kind == 0o120000 || (kind == 0o040000 && is_dir));
+    ok.then_some(attr)
+}
+
+fn rar_mtime(h: &unrar::FileHeader) -> i64 {
+    zip::DateTime::try_from_msdos((h.file_time >> 16) as u16, h.file_time as u16)
+        .map_or(0, super::ziptime::dos_to_unix_local)
+}
+
+fn read_rar(path: &Path) -> Result<Vec<IndexEntry>, ArchiveError> {
+    // Without the file names there is nothing to list; fxfm asks passwords only for data.
+    let listing_err = |e: unrar::error::UnrarError| match e.code {
+        unrar::error::Code::MissingPassword => ArchiveError::Unsupported(
+            "RAR archives with encrypted file names are not supported".into(),
+        ),
+        _ => rar_err(e, path),
+    };
+    let list = unrar::Archive::new(path)
+        .open_for_listing()
+        .map_err(listing_err)?;
+    let mut raw = Vec::new();
+    for h in list {
+        let h = h.map_err(listing_err)?;
+        let mode = rar_mode(&h);
+        push(
+            &mut raw,
+            &h.filename.to_string_lossy(),
+            Meta {
+                is_dir: h.is_directory(),
+                is_symlink: mode.is_some_and(|m| m & 0o170000 == S_IFLNK),
+                size: h.unpacked_size,
+                mtime: rar_mtime(&h),
+                mode,
+                encrypted: h.is_encrypted(),
+            },
+        );
+    }
+    Ok(raw)
+}
+
+fn cab_open(path: &Path) -> Result<cab::Cabinet<BufReader<File>>, ArchiveError> {
+    let mut f = File::open(path).map_err(|e| io_err(&e, path))?;
+    // Header flags (offset 30): 1 a previous cabinet, 2 a next one. The cab crate refuses
+    // such sets as damaged; say what it is.
+    let mut head = [0u8; 32];
+    if f.read_exact(&mut head).is_ok() && u16::from_le_bytes([head[30], head[31]]) & 3 != 0 {
+        return Err(ArchiveError::Unsupported(
+            "CAB sets spanning several files are not supported".into(),
+        ));
+    }
+    f.seek(io::SeekFrom::Start(0))
+        .map_err(|e| io_err(&e, path))?;
+    cab::Cabinet::new(BufReader::new(f)).map_err(|e| io_err(&e, path))
+}
+
+/// A cabinet entry's name with `/` separators (cabinets use `\`), its mode and time.
+fn cab_entry(f: &cab::FileEntry) -> (String, u32, i64) {
+    let mtime = f.datetime().map_or(0, |d| {
+        zip::DateTime::from_date_and_time(
+            d.year().clamp(1980, 2107) as u16,
+            u8::from(d.month()),
+            d.day(),
+            d.hour(),
+            d.minute(),
+            d.second(),
+        )
+        .map_or(0, super::ziptime::dos_to_unix_local)
+    });
+    // The cabinet "exec" flag means run after extraction (Windows), not a Unix mode.
+    (f.name().replace('\\', "/"), 0o644, mtime)
+}
+
+fn read_cab(path: &Path) -> Result<Vec<IndexEntry>, ArchiveError> {
+    let c = cab_open(path)?;
+    let mut raw = Vec::new();
+    for folder in c.folder_entries() {
+        for f in folder.file_entries() {
+            let (name, mode, mtime) = cab_entry(f);
+            push(
+                &mut raw,
+                &name,
+                Meta {
+                    is_dir: false,
+                    is_symlink: false,
+                    size: u64::from(f.uncompressed_size()),
+                    mtime,
+                    mode: Some(mode),
+                    encrypted: false,
+                },
+            );
+        }
+    }
+    Ok(raw)
+}
+
 // ---- extraction ----
 
 const CHUNK: u64 = 1 << 20;
@@ -839,6 +963,8 @@ pub fn extract(
         }
         ArchiveKind::SevenZ => extract_7z(path, &sel, &mut sink)?,
         ArchiveKind::Iso => extract_iso(path, &sel, &mut sink)?,
+        ArchiveKind::Rar => extract_rar(path, &sel, password, &mut sink)?,
+        ArchiveKind::Cab => extract_cab(path, &sel, &mut sink)?,
     }
     sink.finish()
 }
@@ -1006,11 +1132,126 @@ fn extract_iso(path: &Path, sel: &Selector, sink: &mut Sink) -> Result<(), Archi
         } else if let Some(target) = &e.link {
             sink.entry(&rel, Kind::Symlink, e.mode, e.mtime, &mut target.as_bytes())?;
         } else if e.interleaved {
-            sink.item_error(&rel, "interleaved files in ISO images are not supported")?;
+            sink.item_error(
+                &rel,
+                "the data layout of this file (interleaved or sparse) is not supported",
+            )?;
         } else {
             let mut data = super::iso::ExtentReader::new(&f, &e.extents);
             sink.entry(&rel, Kind::File, e.mode, e.mtime, &mut data)?;
         }
+    }
+    Ok(())
+}
+
+/// shortcut: each file decompresses its cabinet folder from the start (the `cab` crate
+/// reads only by name), so copying all of a folder with many files is quadratic; read the
+/// folder once in order if that gets slow.
+fn extract_cab(path: &Path, sel: &Selector, sink: &mut Sink) -> Result<(), ArchiveError> {
+    let mut c = cab_open(path)?;
+    let entries: Vec<(String, String, u32, i64)> = c
+        .folder_entries()
+        .flat_map(|d| d.file_entries())
+        .map(|f| {
+            let (name, mode, mtime) = cab_entry(f);
+            (f.name().to_string(), name, mode, mtime)
+        })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for (raw, name, mode, mtime) in entries {
+        let Some(rel) = sink.select(sel, &name)? else {
+            continue;
+        };
+        // The crate reads a name's first file only: a repeated name would get its data.
+        if !seen.insert(raw.clone()) {
+            sink.item_error(
+                &rel,
+                "the cabinet holds this name twice; only the first is read",
+            )?;
+            continue;
+        }
+        match c.read_file(&raw) {
+            Ok(mut r) => sink.entry(&rel, Kind::File, Some(mode), mtime, &mut r)?,
+            Err(e) => sink.item_error(&rel, &e.to_string())?,
+        }
+    }
+    Ok(())
+}
+
+/// UnRAR writes an entry only to a path, so each file goes to a private temporary folder
+/// first and from there through the sink like every other archive's data.
+fn extract_rar(
+    path: &Path,
+    sel: &Selector,
+    password: Option<&str>,
+    sink: &mut Sink,
+) -> Result<(), ArchiveError> {
+    // Entries go into their tree under `tmp` (never a single file name): UnRAR resolves
+    // hard-link and file-copy targets against the extraction folder, so they stay inside it.
+    let tmp = tempfile::tempdir().map_err(|e| ArchiveError::Io(e.to_string()))?;
+    let archive = match password {
+        Some(pw) => unrar::Archive::with_password(path, pw),
+        None => unrar::Archive::new(path),
+    };
+    let mut cur = archive
+        .open_for_processing()
+        .map_err(|e| rar_err(e, path))?;
+    while let Some(h) = cur.read_header().map_err(|e| rar_err(e, path))? {
+        let e = h.entry();
+        let name = e.filename.to_string_lossy().into_owned();
+        let (mode, mtime, is_dir, encrypted) = (
+            rar_mode(e),
+            rar_mtime(e),
+            e.is_directory(),
+            e.is_encrypted(),
+        );
+        let Some(rel) = sink.select(sel, &name)? else {
+            cur = h.skip().map_err(|e| rar_err(e, path))?;
+            continue;
+        };
+        if is_dir {
+            sink.entry(&rel, Kind::Dir, mode, mtime, &mut io::empty())?;
+            cur = h.skip().map_err(|e| rar_err(e, path))?;
+            continue;
+        }
+        if encrypted && password.is_none() {
+            return Err(ArchiveError::PasswordRequired);
+        }
+        // `select` refused unsafe names; UnRAR writes the name as stored (not NFC).
+        if !matches!(check_name(&name), NameCheck::Ok(_)) {
+            cur = h.skip().map_err(|e| rar_err(e, path))?;
+            continue;
+        }
+        let out = tmp.path().join(name.trim_matches('/'));
+        let _ = std::fs::remove_file(&out);
+        // A failed entry spends UnRAR's handle, so it ends the extraction.
+        cur = h.extract_with_base(tmp.path()).map_err(|e| match e.code {
+            // Older RAR versions report a wrong password only as bad data.
+            unrar::error::Code::BadData if encrypted => ArchiveError::WrongPassword,
+            _ => rar_err(e, path),
+        })?;
+        // UnRAR skips an unsafe link (and a hard link or file copy whose target is not on
+        // disk) and still reports success.
+        let Ok(meta) = std::fs::symlink_metadata(&out) else {
+            sink.item_error(&name, &format!("not extracted: {name}"))?;
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            let target = std::fs::read_link(&out).map_err(|e| io_err(&e, &out))?;
+            sink.entry(
+                &rel,
+                Kind::Symlink,
+                mode,
+                mtime,
+                &mut target.to_string_lossy().as_bytes(),
+            )?;
+        } else {
+            let mut f = File::open(&out).map_err(|e| io_err(&e, &out))?;
+            sink.entry(&rel, Kind::File, mode, mtime, &mut f)?;
+        }
+        // One entry at a time in temp (a large selection must not fill it); a later entry
+        // `x/y` after a file `x` then also gets its folder.
+        let _ = std::fs::remove_file(&out);
     }
     Ok(())
 }
@@ -1020,6 +1261,80 @@ mod tests {
     use super::super::testutil::*;
     use super::super::*;
     use super::*;
+
+    fn rar(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/rar")
+            .join(name)
+    }
+
+    #[test]
+    fn rar_mode_ignores_dos_attributes() {
+        assert_eq!(unix_rar_mode(0o100644, false), Some(0o100644));
+        assert_eq!(unix_rar_mode(0o040755, true), Some(0o040755));
+        assert_eq!(unix_rar_mode(0x2020, false), None); // archive + not content indexed
+        assert_eq!(unix_rar_mode(0x4020, false), None); // DOS "encrypted" looks like S_IFDIR
+        assert_eq!(unix_rar_mode(0x20, false), None);
+    }
+
+    fn extract_rar_file(
+        name: &str,
+        password: Option<&str>,
+    ) -> Result<Vec<(String, Vec<u8>)>, ArchiveError> {
+        let p = rar(name);
+        let dest = tempfile::tempdir().unwrap();
+        let idx = read_index(&p, ArchiveKind::Rar).unwrap();
+        let items: Vec<String> = idx.entries.iter().map(|e| e.path.clone()).collect();
+        extract(
+            &p,
+            ArchiveKind::Rar,
+            &items,
+            dest.path(),
+            password,
+            &Obs::default(),
+        )?;
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dest.path()).unwrap() {
+            let e = e.unwrap();
+            out.push((
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            ));
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn rar_lists_and_extracts() {
+        let idx = read_index(&rar("unicode.rar"), ArchiveKind::Rar).unwrap();
+        let names: Vec<&str> = idx.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, ["te…―st✌"]);
+        assert_eq!(idx.entries[0].size, 17);
+        let got = extract_rar_file("solid.rar", None).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, ".gitignore");
+        assert_eq!(got[0].1.len(), 18);
+    }
+
+    #[test]
+    fn rar_passwords() {
+        let idx = read_index(&rar("crypted.rar"), ArchiveKind::Rar).unwrap();
+        assert!(idx.entries[0].encrypted);
+        assert_eq!(
+            extract_rar_file("crypted.rar", None),
+            Err(ArchiveError::PasswordRequired)
+        );
+        assert_eq!(
+            extract_rar_file("crypted.rar", Some("nope")),
+            Err(ArchiveError::WrongPassword)
+        );
+        let got = extract_rar_file("crypted.rar", Some("unrar")).unwrap();
+        assert_eq!(got[0].1.len(), 18);
+        assert!(matches!(
+            read_index(&rar("comment-hpw-password.rar"), ArchiveKind::Rar),
+            Err(ArchiveError::Unsupported(_))
+        ));
+    }
 
     fn names(v: &[crate::listing::Entry]) -> Vec<&str> {
         v.iter().map(|e| e.name.as_str()).collect()
@@ -1224,6 +1539,45 @@ mod tests {
         assert_eq!(names(&root), ["d"]);
         let d = list(&p, ArchiveKind::SevenZ, "d");
         assert_eq!((names(&d), d[0].size), (vec!["x.txt"], 5));
+    }
+
+    #[test]
+    fn cab_archives_list_and_extract() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a.cab");
+        build(
+            ArchiveKind::Cab,
+            &p,
+            &[
+                ("top.txt", Some(b"top")),
+                ("d/e/deep.bin", Some(&[7u8; 70_000][..])),
+            ],
+        );
+        let root = list(&p, ArchiveKind::Cab, "");
+        assert_eq!(names(&root), ["d", "top.txt"]);
+        let e = list(&p, ArchiveKind::Cab, "d/e");
+        assert_eq!((names(&e), e[0].size), (vec!["deep.bin"], 70_000));
+        let out = tempfile::tempdir().unwrap();
+        extract(
+            &p,
+            ArchiveKind::Cab,
+            &["d".into()],
+            out.path(),
+            None,
+            &Obs::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(out.path().join("d/e/deep.bin")).unwrap(),
+            vec![7u8; 70_000]
+        );
+        assert!(ArchiveKind::Cab.read_only().is_some());
+        // A cabinet with a next part (flag 2 at offset 30) is a set: said, not "corrupt".
+        let mut b = std::fs::read(&p).unwrap();
+        b[30] |= 2;
+        std::fs::write(&p, &b).unwrap();
+        let r = read_index(&p, ArchiveKind::Cab);
+        assert!(matches!(r, Err(ArchiveError::Unsupported(_))), "{r:?}");
     }
 
     #[test]

@@ -1,44 +1,49 @@
-# What am I missing — report (2026-12-25)
+# What am I missing — report (2026-12-31)
 
-Target: fxfm local `rust-only` at `ae733c1` (0.1.41), the native Slint build that is to replace the
-Tauri build. Evidence routes are in WHATAMIMISSING_NOTES.md. Previous report: 2026-11-27 (Tauri
-build, 9 gaps), reconciled below.
+Target: fxfm local `rust-only` at `24778da` (0.1.43, unreleased), the native Slint build that GitHub
+releases ship since 0.1.42. Evidence routes are in WHATAMIMISSING_NOTES.md. Previous report:
+2026-12-25 (12 gaps), reconciled below.
 
 ## Gaps
 
 | # | Gap | Why it matters | Impact | Effort | Confidence | Fix via |
 |---|---|---|---|---|---|---|
-| 1 | **Docs still describe the webview build** (new). MANUAL names WebKitGTK 4.1 as a Linux requirement (MANUAL.md:32), lists WebKit processes under Help → Statistics (:289) and describes the PDF iframe (:295); DEVELOPMENT calls the native shell "not released" (:16). The native packages carry none of that. | Once the native build is published, the install and help text are wrong for every reader. | high | small | high | polish |
-| 2 | **Native build not switched in** (new, promised). Spec phase 10: "switch releases to the native build, remove `ui/` and Tauri". The latest GitHub release is v0.1.37 (Tauri); `src-tauri/` and `ui/` are still built. Absorbs the 2026-11-27 gap 1 (release lag). | Users get a build three weeks behind; two shells must be kept in step (today's archive change had to be mirrored into `ui/lib.mjs`). | high | medium | high | release (owner decides when) |
-| 3 | **23 commits since the last independent review** (new, lifecycle drift). After `5005b82`: parity features, Linux packaging with a GTK pump, a new C dependency (`zstd`), archive kind taken from content. | The project requires a review before a push or release; none of these were read by a second reviewer. | high | small | high | prove (independent review) |
-| 4 | **Linux native build unverified on a real desktop** (known — ROADMAP "Linux", narrowed). amd64 never ran (Rosetta stops the container); the packages predate the `zstd-sys` C dependency. | A broken amd64 package or a failing cross build would surface only after publishing. | medium | small | high | prove (rebuild, run on a real amd64 PC) |
-| 5 | **Linux: no drag-out to other apps** (new). MANUAL.md:272 promises it with no exception; `crates/native/src/dnd.rs:9-11` says macOS only. The webview build had it. | Parity loss on Linux, and the manual over-promises. | medium | medium | high | evolve (or document the limit, see gap 1) |
-| 6 | **Two SFTP tests flaky under load** (new). `sftp_file_ops_roundtrip`, `stalled_server_times_out` failed in 2 of 3 runs on 2026-12-23, passed today. | A red run before a release, or a real timing bug hidden as flakiness. | medium | small | moderate | polish |
-| 7 | **No screen-reader surface** (known — ROADMAP Next, critique G1). Zero `accessible-*` in the native UI. | VoiceOver/Orca users cannot use fxfm. | medium | large | high | evolve |
-| 8 | **Linux: PDF in F3 shows only a Quick Look button** (new). MANUAL.md:295; `pdf.rs` is macOS-only. The webview build rendered PDFs on Linux. | Parity loss on Linux; "Quick Look" means nothing there. | medium | medium | moderate | evolve |
-| 9 | **Checks only possible on real servers** (known — ROADMAP): SMB domain, Kerberos, Shares, Keychain, promise drops. | Unverified paths on real networks. | medium | small | moderate | prove (manual) |
-| 10 | **RAR and UDF ISO cannot be read** (known — ROADMAP). RAR waits for the owner's choice of library or external tool. | Common archives (RAR, Windows install ISOs) open with another app only. | medium | medium | high | decide (RAR), evolve (UDF) |
-| 11 | **App-level UI flows have no automated tests** (known — 2026-11-27 gap 5, narrowed). 268 UI-model and 31 native tests exist; `app.rs` dispatch and dialogs are checked only by hand-run screen tests. | Regressions in key handling or dialogs are found by eye. | nice | large | high | prove |
-| 12 | **In-app help covers keys only** (known — 2026-11-27 gap 9). | Sync, Branch view, Undo, archives are explained only in MANUAL. | nice | small | high | evolve |
+| 1 | **Linux amd64 package never started** (known — 2026-12-25 gap 4). 0.1.42 amd64 was published without a run; Rosetta stops the container. | Most Linux users are on amd64; a package that does not start would be found by them. | high | small | high | prove (run on a real amd64 PC or an amd64 CI runner) |
+| 2 | **README screenshots out of date** (new). `servers.png` is from the webview build (2026-11-27); `fonts.png` predates Options as pages. | The front page shows a UI the release no longer has; promised before the next release. | medium | trivial | high | polish |
+| 3 | **ROADMAP still describes the webview** (new). ROADMAP.md:26, :38 ("JavaScript strings"), :46 (GTK drag "from the page's mouse press"); native has no JavaScript and no Linux drag-out. | Limits listed are wrong; the real Linux drag limit is missing from the Linux section. | medium | trivial | high | polish |
+| 4 | **Tauri shell and `ui/` not removed** (known — 2026-12-25 gap 2, narrowed: releases are switched). Spec phase 10; `src-tauri` is a workspace member; DEVELOPMENT.md:22-24, :42 document it. | Every build and `cargo test --workspace` still compiles a shell nobody ships; docs point developers at it. | medium | medium | high | decide (owner: when), then defrag |
+| 5 | **Linux: no drag-out to other apps** (known — gap 5; MANUAL now states the limit). `dnd.rs:9-11`. | Parity loss against the webview build on Linux. | medium | medium | high | evolve |
+| 6 | **Linux: PDF in F3 shows only a button** (known — gap 8). MANUAL.md:313; `pdf.rs` macOS only. | Parity loss on Linux. | medium | medium | high | evolve |
+| 7 | **VoiceOver never tried** (known — gap 7, narrowed: roles and labels exist). ROADMAP.md:7. | Labels may read wrong or not at all; only a real screen reader shows it. | medium | small | high | prove (manual) |
+| 8 | **Checks only possible on real servers** (known — gap 9): Keychain, SMB domain/Kerberos, file-promise names. | Unverified paths on real networks. | medium | small | moderate | prove (manual) |
+| 9 | **RAR and UDF ISO cannot be read** (known — gap 10). RAR waits for the owner's choice. | Common archives and Windows install ISOs open elsewhere only. | medium | medium | high | decide (RAR), evolve (UDF) |
+| 10 | **Two SFTP tests flaky under load** (known — gap 6). Passed today (15 of 15); not reproduced, unchanged since 0.1.22. | A red run before a release or a hidden timing bug. | medium | small | moderate | polish |
+| 11 | **Open ROADMAP items** (known — ROADMAP): server thumbnails; Find text in other code pages, hex, inside archives. | TC has them; listed as next. | nice | medium | high | evolve |
+| 12 | **App-level UI flows have no automated tests** (known — gap 11). | Key handling and dialog regressions are found by eye. | nice | large | high | prove |
+| 13 | **In-app help covers keys only** (known — gap 12). | Sync, Branch view, Undo, archives, Thumbnails are explained only in MANUAL. | nice | small | high | evolve |
 
 ## Dimension results
 
-- Product / feature: gaps 5, 8, 10.
-- User journey: gap 12; first run and error strips were checked in the 2026-12-18 critique fixes.
-- Robustness: gaps 6, 11.
+- Product / feature: gaps 5, 6, 9, 11.
+- User journey: gap 13.
+- Robustness: gaps 10, 12.
 - Security / privacy: none found (see notes).
-- Ops / deploy: gaps 2, 4.
-- Docs / content: gap 1.
-- Accessibility / performance: gap 7; performance none found (native idle 103-135 MB).
-- Promised-but-undone: gap 2 (spec phase 10); 9 (ROADMAP checks).
-- Lifecycle drift: gap 3.
+- Ops / deploy: gap 1.
+- Docs / content: gaps 2, 3.
+- Accessibility / performance: gap 7; performance none found (idle 100-117 MB).
+- Promised-but-undone: gap 4 (spec phase 10); gap 8 (ROADMAP checks).
+- Lifecycle drift: none new. 0.1.43's 18 commits had an independent review (fixes in `24778da`); its
+  three low findings (regex backtracking limit stops a block, overlapping matches hidden, archive
+  thumbnail key without the archive's mtime) are defects, routed to polish, not gaps.
 
-## Closed or changed since 2026-11-27
+## Closed or changed since 2026-12-25
 
-- Gap 4 (content search): shipped, also in the native Find files.
-- Gap 8 (tests share the WebKit storage): not applicable to the native build (no webview).
-- Gap 1 (release lag): folded into gap 2.
-- Gaps 5, 6, 7, 9: still open, carried as 11, 7, 9, 12.
+- Gap 1 (MANUAL/DEVELOPMENT describe the webview): fixed in MANUAL; the rest is gap 3 (ROADMAP) and
+  gap 4 (DEVELOPMENT's Tauri sections, which go with the shell).
+- Gap 2 (native build not switched): releases switched in 0.1.42; removal is gap 4.
+- Gap 3 (commits without review): reviewed before 0.1.42 and again for 0.1.43.
+- Gap 4 (Linux unverified): narrowed to amd64 (gap 1); the packages now include `zstd-sys`.
+- Gap 7 (no screen-reader surface): roles and labels added; only the VoiceOver check is left (gap 7).
 
 ## By design (not gaps)
 
@@ -47,7 +52,7 @@ build, 9 gaps), reconciled below.
 
 ## Totals
 
-Unique gaps: 12.
-- By impact: high 3, medium 7, nice 2.
-- New 6 (1, 2, 3, 5, 6, 8); known 6.
-- Primary dimension: product 3, ops 2, robustness 2, docs 1, accessibility 1, promised 1, lifecycle 1, journey 1.
+Unique gaps: 13.
+- By impact: high 1, medium 9, nice 3.
+- New 2 (2, 3); known 11.
+- Primary dimension: product 4, docs 2, robustness 2, ops 1, accessibility 1, promised 2, journey 1.

@@ -230,10 +230,11 @@ impl App {
         let Some(r) = self.results_of(i) else {
             return false;
         };
+        let wanted: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
         let picked: Vec<ResultEntry> = r
             .entries
             .iter()
-            .filter(|e| names.contains(&e.name))
+            .filter(|e| wanted.contains(e.name.as_str()))
             .cloned()
             .collect();
         if let Some(why) = result_op_refusal(&picked, op) {

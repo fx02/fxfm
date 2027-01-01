@@ -150,6 +150,10 @@ pub fn archive_kind_of(name: &str) -> Option<&'static str> {
         "7z"
     } else if ends(&[".iso"]) {
         "iso"
+    } else if ends(&[".rar"]) {
+        "rar"
+    } else if ends(&[".cab"]) {
+        "cab"
     } else {
         return None;
     })
@@ -240,7 +244,8 @@ mod tests {
         assert_eq!(archive_kind_of("x.gz"), Some("gz"));
         assert_eq!(archive_kind_of("x.7z"), Some("7z"));
         assert_eq!(archive_kind_of("Disc.ISO"), Some("iso"));
-        assert_eq!(archive_kind_of("x.rar"), None);
+        assert_eq!(archive_kind_of("x.rar"), Some("rar"));
+        assert_eq!(archive_kind_of("i640.cab"), Some("cab"));
         assert_eq!(archive_kind_of("x.bz2"), Some("bz2"));
         assert_eq!(archive_kind_of("x.tar.zst"), Some("tzst"));
         assert_eq!(archive_kind_of("x.zst"), Some("zst"));

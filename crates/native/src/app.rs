@@ -99,12 +99,18 @@ struct PanelSide {
     /// The cursor the rows were last drawn for (a moved cursor scrolls into view).
     drawn_cursor: Option<(String, usize)>,
     model: Rc<VecModel<Row>>,
+    /// Thumbnails (TC Ctrl+Shift+F1) instead of columns.
+    thumbs: bool,
+    /// Wheel movement not yet a whole tile row (a trackpad sends a few pixels at a time).
+    wheel_rest: f32,
 }
 
 pub struct App {
     pub(crate) state: Arc<AppState>,
     pub(crate) ui: slint::Weak<MainWindow>,
     sides: [PanelSide; 2],
+    /// Each panel's folder tabs.
+    pub(crate) tabs: [crate::tabs::FolderTabs; 2],
     pub(crate) active: usize,
     pub(crate) settings: Settings,
     pub(crate) keymap: BTreeMap<String, String>,
@@ -132,6 +138,10 @@ pub struct App {
     pub(crate) archives: RemoteArchives,
     /// Server archives being downloaded (Enter again waits for the first).
     pub(crate) downloading: std::collections::HashSet<String>,
+    /// Marked folders waiting for their size, per panel: one at a time (the backend cancels a
+    /// panel's running size when the next one starts).
+    sizes_waiting: [std::collections::VecDeque<(String, String)>; 2],
+    sizing: [bool; 2],
     pub(crate) dialogs: crate::dialog::Dialogs,
     pub(crate) ops: crate::ops::Ops,
     pub(crate) dnd: crate::dnd::Dnd,
@@ -170,6 +180,8 @@ pub struct App {
     pub(crate) no_session: bool,
     /// Finder icons by `icon_key` (None: asked, or the system has none).
     icons: HashMap<String, Option<slint::Image>>,
+    /// Pictures of image files for the thumbnail view.
+    pub(crate) pictures: crate::thumbview::Pictures,
     /// Secondary windows' layouts (Synchronize dirs, Find files), saved with the session.
     pub(crate) layouts: std::collections::BTreeMap<String, serde_json::Value>,
     /// Server root -> the last folder visited there (the drive menu goes back to it).
@@ -184,6 +196,7 @@ pub struct App {
     pub(crate) audio: crate::player::PlayerUi,
     pub(crate) stats: Option<crate::tools::StatsView>,
     pub(crate) opsdlg: Option<crate::tools::OpsView>,
+    pub(crate) cmdb: Option<crate::cmdbrowse::CmdBrowser>,
     pub(crate) chmod: Option<crate::tools::ChmodEdit>,
     pub(crate) mr: Option<crate::mrename::MrEdit>,
     pub(crate) mr_memory: crate::mrename::MrMemory,
@@ -217,6 +230,10 @@ fn side_of(i: usize) -> Side {
 pub(crate) fn color(hex: &str) -> slint::Color {
     let h = hex.trim_start_matches('#');
     let v = |s: &str| u8::from_str_radix(s, 16).unwrap_or(0);
+    // Byte slicing below needs ASCII ("#é12" would split a character).
+    if !h.is_ascii() {
+        return slint::Color::from_rgb_u8(0, 0, 0);
+    }
     match h.len() {
         6 => slint::Color::from_rgb_u8(v(&h[0..2]), v(&h[2..4]), v(&h[4..6])),
         3 => {
@@ -271,15 +288,17 @@ impl App {
                     .as_ref(),
             )
         };
-        let side = |sort| PanelSide {
+        let side = |sort, thumbs| PanelSide {
             panel: Panel::new(sort, show_hidden),
             top: 0,
             drawn_cursor: None,
             model: Rc::new(VecModel::default()),
+            thumbs,
+            wheel_rest: 0.0,
         };
         let sides = [
-            side(sort_of(&session.sort_left)),
-            side(sort_of(&session.sort_right)),
+            side(sort_of(&session.sort_left), session.thumbs_left),
+            side(sort_of(&session.sort_right), session.thumbs_right),
         ];
         ui.set_left_rows(ModelRc::from(sides[0].model.clone()));
         ui.set_right_rows(ModelRc::from(sides[1].model.clone()));
@@ -298,6 +317,10 @@ impl App {
             state,
             ui: ui.as_weak(),
             sides,
+            tabs: [
+                crate::tabs::FolderTabs::restored(session.tabs_left.clone(), session.tab_left),
+                crate::tabs::FolderTabs::restored(session.tabs_right.clone(), session.tab_right),
+            ],
             active: if session.active == Side::Right { 1 } else { 0 },
             keymap: boot.keymap.clone(),
             titles: boot
@@ -325,6 +348,8 @@ impl App {
             message_timer: slint::Timer::default(),
             archives: RemoteArchives::new(),
             downloading: Default::default(),
+            sizes_waiting: Default::default(),
+            sizing: [false; 2],
             dialogs: Default::default(),
             ops: Default::default(),
             dnd: Default::default(),
@@ -346,6 +371,7 @@ impl App {
             last_on_disk: HashMap::new(),
             no_session: false,
             icons: HashMap::new(),
+            pictures: Default::default(),
             layouts: session.layouts.clone(),
             last_on_server: HashMap::new(),
             network_round: 0,
@@ -356,6 +382,7 @@ impl App {
             audio: Default::default(),
             stats: None,
             opsdlg: None,
+            cmdb: None,
             chmod: None,
             mr: None,
             mr_memory: Default::default(),
@@ -833,17 +860,25 @@ impl App {
                 location,
                 cursor_name,
             } => self.go(i, &location, cursor_name),
+            // A disk image (.img): entered when it is an ISO/UDF image (Office ships them so),
+            // else opened with its application.
+            EnterAction::OpenDefault(path)
+                if path.to_lowercase().ends_with(".img")
+                    && fxfm_ui_model::location::parse_remote(&path).is_none() =>
+            {
+                self.open_by_content_or(i, path, true)
+            }
             EnterAction::OpenDefault(path) => self.open_default_copy(i, path, false),
             // A link on a server: opened as a file; when it is a folder, entered.
             EnterAction::OpenLink(path) => self.open_default_copy(i, path, true),
-            EnterAction::RemoteArchive(path) => self.enter_remote_archive(i, path),
+            EnterAction::RemoteArchive(path) => self.enter_remote_archive(i, path, false),
             EnterAction::Message(m) => self.show_message(m),
         }
     }
 
     /// Enter on an archive on a server: a tracked local copy is downloaded (changes are
     /// offered for upload back, `edit://changed`) and entered; [..] at its root goes back.
-    fn enter_remote_archive(&mut self, i: usize, path: String) {
+    fn enter_remote_archive(&mut self, i: usize, path: String, by_content: bool) {
         if !self.downloading.insert(path.clone()) {
             return;
         }
@@ -873,7 +908,7 @@ impl App {
             });
         });
         std::thread::spawn(move || {
-            let r = api::open_remote_archive(&state, &path);
+            let r = api::open_remote_archive(&state, &path, by_content);
             later(move |app| {
                 app.downloading.remove(&path);
                 if app.download_note.as_deref() == Some(path.as_str()) {
@@ -886,10 +921,14 @@ impl App {
                 match r {
                     // Only if the panel is still where Enter was pressed.
                     Ok(local) if app.panel_ref(i).location == parent => {
+                        if by_content {
+                            fxfm_ui_model::location::add_content_archive(&local);
+                        }
                         app.archives.insert(local.clone(), parent);
                         app.go(i, &local, None);
                     }
                     Ok(_) => {}
+                    Err(e) if e == api::NOT_AN_ARCHIVE => {}
                     Err(e) if e == "Download cancelled" => app.show_message(format!(
                         "Download of {} cancelled",
                         fxfm_ui_model::location::last_component(&path)
@@ -963,11 +1002,25 @@ impl App {
     /// Opens `path` with its default app; a file in an archive or on a server is copied out
     /// first (asking an archive's password). `link`: a server link, entered when it is a folder.
     pub(crate) fn open_default_copy(&mut self, i: usize, path: String, link: bool) {
-        if !api::needs_copy(&path) {
-            if let Err(e) = open_default(&path) {
-                self.show_error(format!("Cannot open: {e}"));
+        self.with_local_copy(i, path, link, |app, local| {
+            if let Err(e) = open_default(&local) {
+                app.show_error(format!("Cannot open: {e}"));
             }
-            return;
+        });
+    }
+
+    /// Runs `then` with a path on this computer for `path`: itself when local, else a copy
+    /// taken out of its archive or downloaded from its server (asking for an archive
+    /// password when one is needed). `link`: a server folder link goes into the folder.
+    pub(crate) fn with_local_copy(
+        &mut self,
+        i: usize,
+        path: String,
+        link: bool,
+        then: impl FnOnce(&mut App, String) + Send + 'static,
+    ) {
+        if !api::needs_copy(&path) {
+            return then(self, path);
         }
         let state = self.state.clone();
         let here = self.panel_ref(i).location.clone();
@@ -984,11 +1037,7 @@ impl App {
                     app.show_message(String::new());
                 }
                 match r {
-                    Ok(local) => {
-                        if let Err(e) = open_default(&local.to_string_lossy()) {
-                            app.show_error(format!("Cannot open: {e}"));
-                        }
-                    }
+                    Ok(local) => then(app, local.to_string_lossy().into_owned()),
                     Err(e) if link && e == fxfm_ui_model::remote::REMOTE_FOLDER_REFUSED => {
                         if app.panel_ref(i).location == here {
                             app.go(i, &path, None);
@@ -998,7 +1047,7 @@ impl App {
                         let again = path.clone();
                         let asked = app.ask_password(&e, move |app, ok| {
                             if ok {
-                                app.open_default_copy(i, again, link);
+                                app.with_local_copy(i, again, link, then);
                             }
                         });
                         if !asked {
@@ -1010,8 +1059,9 @@ impl App {
         });
     }
 
-    /// Ctrl+PgDn: as Enter for folders and archives; a local file with another name opens
-    /// as an archive when its content is one (TC: "also self extracting .EXE archives").
+    /// Ctrl+PgDn: as Enter for folders and archives; a file with another name (local, inside
+    /// an archive or on a server) opens as an archive when its content is one (TC: "also self
+    /// extracting .EXE archives").
     fn open_archive(&mut self, i: usize) {
         let back = self.results_back(i);
         match self.sides[i]
@@ -1019,21 +1069,43 @@ impl App {
             .enter_action(&self.archives, back.as_ref())
         {
             EnterAction::OpenDefault(path) => {
-                use fxfm_ui_model::location::{archive_of, parse_remote};
-                if parse_remote(&path).is_some() || archive_of(&path).is_some() {
-                    return;
+                if fxfm_ui_model::location::parse_remote(&path).is_some() {
+                    return self.enter_remote_archive(i, path, true);
                 }
-                match api::open_archive_by_content(&path) {
-                    Ok(true) => {
-                        fxfm_ui_model::location::add_content_archive(&path);
-                        self.go(i, &path, None);
-                    }
-                    Ok(false) => {}
-                    Err(e) => self.show_error(e),
-                }
+                self.open_by_content_or(i, path, false);
             }
             _ => self.enter(i),
         }
+    }
+
+    /// Ctrl+PgDn on a local file or one inside an archive, off the UI thread (an archive
+    /// entry is taken out first); asks for the archive's password when it needs one.
+    /// `or_default`: a file that is no archive opens with its application instead.
+    fn open_by_content_or(&mut self, i: usize, path: String, or_default: bool) {
+        let state = self.state.clone();
+        let here = self.panel_ref(i).location.clone();
+        std::thread::spawn(move || {
+            let r = api::open_archive_by_content(&state, &path);
+            later(move |app| match r {
+                Ok(true) if app.panel_ref(i).location == here => {
+                    fxfm_ui_model::location::add_content_archive(&path);
+                    app.go(i, &path, None);
+                }
+                Ok(false) if or_default => app.open_default_copy(i, path, false),
+                Ok(_) => {}
+                Err(e) => {
+                    let again = path.clone();
+                    let asked = app.ask_password(&e, move |app, ok| {
+                        if ok {
+                            app.open_by_content_or(i, again, or_default);
+                        }
+                    });
+                    if !asked {
+                        app.show_error(e);
+                    }
+                }
+            });
+        });
     }
 
     // ------------------------------------------------------------------ events
@@ -1098,6 +1170,20 @@ impl App {
         let a = self.active;
         match id {
             "cm_switch_panel" => self.set_active(self.other()),
+            "cm_command_browser" => self.show_command_browser(),
+            "cm_src_full" | "cm_src_thumbs" => {
+                let on = id == "cm_src_thumbs";
+                let s = &mut self.sides[self.active];
+                if s.thumbs != on {
+                    s.thumbs = on;
+                    s.drawn_cursor = None;
+                    self.schedule_save();
+                }
+            }
+            "cm_new_tab" => self.tab_new(),
+            "cm_close_tab" => self.tab_close(a, None),
+            "cm_next_tab" => self.tab_step(1),
+            "cm_prev_tab" => self.tab_step(-1),
             "cm_parent" => self.go_parent(a),
             "cm_open_archive" => self.open_archive(a),
             "cm_root" => self.go_root(a),
@@ -1126,6 +1212,8 @@ impl App {
                 self.sides[0].panel.sort = rs;
                 self.sides[1].panel.sort = ls;
                 self.results.swap(0, 1);
+                // The folder tabs go with their panel's contents too.
+                self.tabs.swap(0, 1);
                 // Both show results: the location stays, so marks (by name) would stay too.
                 if is_search_location(&ll) && is_search_location(&rl) {
                     self.sides[0].panel.clear_marks();
@@ -1248,19 +1336,36 @@ impl App {
         }
     }
 
-    /// Computes a newly marked folder's size in the background.
+    /// Computes a newly marked folder's size in the background (after the ones marked before).
     pub(crate) fn size_folder(&mut self, i: usize, dir: PanelEntry) {
-        let state = self.state.clone();
         let location = self.sides[i].panel.location.clone();
-        let path = join_location(&location, &dir.entry.name);
+        let waiting = &mut self.sizes_waiting[i];
+        // Folders of a folder the panel has left are not sized any more.
+        waiting.retain(|(l, _)| *l == location);
+        if !waiting.iter().any(|(_, n)| *n == dir.entry.name) {
+            waiting.push_back((location, dir.entry.name));
+        }
+        if !self.sizing[i] {
+            self.size_next(i);
+        }
+    }
+
+    fn size_next(&mut self, i: usize) {
+        let Some((location, name)) = self.sizes_waiting[i].pop_front() else {
+            self.sizing[i] = false;
+            return;
+        };
+        self.sizing[i] = true;
+        let state = self.state.clone();
+        let path = join_location(&location, &name);
         std::thread::spawn(move || {
-            if let Ok((bytes, _)) = api::dir_size(&state, &path, side_of(i)) {
-                later(move |app| {
-                    app.sides[i]
-                        .panel
-                        .set_dir_size(&location, &dir.entry.name, bytes)
-                });
-            }
+            let r = api::dir_size(&state, &path, side_of(i));
+            later(move |app| {
+                if let Ok((bytes, _)) = r {
+                    app.sides[i].panel.set_dir_size(&location, &name, bytes);
+                }
+                app.size_next(i);
+            });
         });
     }
 
@@ -1306,6 +1411,7 @@ impl App {
             || self.opsdlg.is_some()
             || self.chmod.is_some()
             || self.mr.is_some()
+            || self.cmdb.is_some()
         {
             return false;
         }
@@ -1378,6 +1484,13 @@ impl App {
             _ => return false,
         };
         let a = self.active;
+        if self.sides[a].thumbs {
+            let g = self.grid(a);
+            let p = &mut self.sides[a].panel;
+            let to = g.key(k, p.cursor, p.entries.len());
+            p.set_cursor(to as i64);
+            return true;
+        }
         let (rows_h, top) = (self.list_height(a), self.sides[a].top);
         let row_h = self.row_h as f64;
         let page = ((rows_h / row_h).floor() as usize).saturating_sub(1).max(1);
@@ -1461,6 +1574,11 @@ impl App {
 
     // ------------------------------------------------------------------ mouse
 
+    /// Rows (or tiles) side `i` has on screen now.
+    pub(crate) fn sides_shown(&self, i: usize) -> usize {
+        self.sides[i].model.row_count()
+    }
+
     /// The entry index of visible row `row` of side `i`, if there is one.
     pub(crate) fn row_index(&self, i: usize, row: i32) -> Option<usize> {
         let k = self.sides[i].top + usize::try_from(row).ok()?;
@@ -1492,6 +1610,12 @@ impl App {
             p.toggle_at(idx);
         }
         p.set_cursor(idx as i64);
+        // A clicked tile stays where it is: scrolling a part-shown row into view would put
+        // another tile under the pointer for the second click of a double click.
+        if self.sides[i].thumbs {
+            let s = &mut self.sides[i];
+            s.drawn_cursor = Some((s.panel.location.clone(), s.panel.cursor));
+        }
     }
 
     pub fn row_double(&mut self, i: usize, row: i32) {
@@ -1503,9 +1627,38 @@ impl App {
     }
 
     pub fn wheel(&mut self, i: usize, delta: f32) {
+        if self.sides[i].thumbs {
+            let g = self.grid(i);
+            // Two tile rows for each tile height the wheel moves, as in the list.
+            let step = (g.tile_h / 2.0).max(1.0);
+            let s = &mut self.sides[i];
+            s.wheel_rest -= delta;
+            let rows = (s.wheel_rest / step).trunc();
+            s.wheel_rest -= rows * step;
+            let tiles = rows as i64 * g.cols as i64;
+            s.top = (s.top as i64 + tiles).max(0) as usize / g.cols * g.cols;
+            return;
+        }
         let rows = (-delta / self.row_h * 3.0).round() as i64;
         let s = &mut self.sides[i];
         s.top = (s.top as i64 + rows).max(0) as usize;
+    }
+
+    /// Side `i`'s thumbnail grid at the current list size and font.
+    pub(crate) fn grid(&self, i: usize) -> crate::thumbview::Grid {
+        let (_, _, w, h) = self.list_rect(i);
+        crate::thumbview::Grid::new(
+            w,
+            h,
+            self.settings.list_font_px(),
+            self.row_h,
+            self.settings.thumb_px(),
+        )
+    }
+
+    /// Side `i` shows thumbnails.
+    pub(crate) fn thumbs(&self, i: usize) -> bool {
+        self.sides[i].thumbs
     }
 
     pub fn tab_clicked(&mut self, i: usize, tab: usize) {
@@ -1581,6 +1734,51 @@ impl App {
 
     // ------------------------------------------------------------------ session
 
+    /// Panel `i` as a folder tab (as the session keeps it).
+    pub(crate) fn live_tab(&self, i: usize) -> fxfm_core::config::SavedTab {
+        let p = &self.sides[i].panel;
+        // A tab still opening (its listing has not come): the panel shows the old folder,
+        // which must not be written into the new tab.
+        if let Some(target) = p.pending_target() {
+            let t = &self.tabs[i];
+            if let Some(s) = t.list.get(t.cur).filter(|s| s.location == target) {
+                return s.clone();
+            }
+            return fxfm_core::config::SavedTab {
+                location: target.to_string(),
+                cursor_name: None,
+                sort: Some(saved_sort(p.sort)),
+            };
+        }
+        let back = self.session_back(i);
+        let s = fxfm_ui_model::results::session_location(
+            &p.location,
+            p.cursor_name(),
+            back.as_ref(),
+            &self.archives,
+        );
+        fxfm_core::config::SavedTab {
+            location: s
+                .as_ref()
+                .map_or(p.location.clone(), |s| s.location.clone()),
+            cursor_name: s.and_then(|s| s.cursor_name),
+            sort: Some(saved_sort(p.sort)),
+        }
+    }
+
+    /// Shows folder tab `t` in panel `i`: its sort, folder and cursor.
+    pub(crate) fn load_tab(&mut self, i: usize, t: fxfm_core::config::SavedTab) {
+        if let Some(sort) = &t.sort {
+            self.sides[i].panel.sort = panel_sort(serde_json::to_value(sort).ok().as_ref());
+        }
+        let loc = if t.location.is_empty() {
+            self.home.clone()
+        } else {
+            t.location
+        };
+        self.go(i, &loc, t.cursor_name);
+    }
+
     fn session(&self) -> SessionState {
         let panel = |i: usize| {
             let p = &self.sides[i].panel;
@@ -1596,7 +1794,13 @@ impl App {
                 cursor_name: s.cursor_name,
             })
         };
+        let (tabs_left, tab_left) = self.tabs[0].saved(self.live_tab(0));
+        let (tabs_right, tab_right) = self.tabs[1].saved(self.live_tab(1));
         SessionState {
+            tabs_left,
+            tabs_right,
+            tab_left,
+            tab_right,
             left: panel(0),
             right: panel(1),
             active: side_of(self.active),
@@ -1605,6 +1809,8 @@ impl App {
             split: Some(self.split),
             sort_left: Some(saved_sort(self.sides[0].panel.sort)),
             sort_right: Some(saved_sort(self.sides[1].panel.sort)),
+            thumbs_left: self.sides[0].thumbs,
+            thumbs_right: self.sides[1].thumbs,
             layouts: self.layouts.clone(),
         }
     }
@@ -1757,17 +1963,20 @@ impl App {
         let srvform = self.render_srvform();
         let srvcfg = self.render_srvcfg();
         let opsdlg = self.render_opsdlg();
+        let cmdb = self.render_cmdb();
         let chmod = self.render_chmod();
         let mr = self.render_mr();
         let (target, sel) = match self.render_dialog() {
             Some(t) => t,
+            // Drawn over Options (Storage opens it), so it takes the keys first.
+            None if secret => (14, (0, 0)),
+            None if cmdb => (22, (0, 0)),
             None if mr => (19, (0, 0)),
             None if chmod => (18, (0, 0)),
             None if opsdlg => (17, (0, 0)),
             None if hotcfg => (8, (0, 0)),
             None if kbcfg => (9, (0, 0)),
             None if optcfg.is_some() => (optcfg.unwrap_or(10), (0, 0)),
-            None if secret => (14, (0, 0)),
             None if srvform => (16, (0, 0)),
             None if srvcfg => (15, (0, 0)),
             None if pack => (13, (0, 0)),
@@ -1836,22 +2045,37 @@ impl App {
         let list_h = self.list_height(i);
         let rows = ((list_h / row_h).floor() as usize).max(1);
         let active = i == self.active;
+        let grid = self.grid(i);
         let colors = &self.settings.colors;
         let s = &mut self.sides[i];
+        let thumbs = s.thumbs;
         let p = &s.panel;
         let n = p.entries.len();
         // A moved cursor (or another folder) scrolls the cursor into view.
         let now = Some((p.location.clone(), p.cursor));
         if s.drawn_cursor != now {
             s.drawn_cursor = now;
-            if p.cursor < s.top {
+            if thumbs {
+                s.top = grid.scroll(s.top, p.cursor, n);
+            } else if p.cursor < s.top {
                 s.top = p.cursor;
             } else if p.cursor >= s.top + rows {
                 s.top = p.cursor + 1 - rows;
             }
         }
-        s.top = s.top.min(n.saturating_sub(rows));
-        let end = (s.top + rows + 1).min(n);
+        let end = if thumbs {
+            s.top = grid.scroll(s.top, s.top, n);
+            (s.top + grid.page() + grid.cols).min(n)
+        } else {
+            s.top = s.top.min(n.saturating_sub(rows));
+            (s.top + rows + 1).min(n)
+        };
+        // Local folders and archives on this computer (not servers).
+        let local = thumbs && p.location.starts_with('/');
+        let pictures = &self.pictures;
+        let px = crate::thumbview::picture_px(grid.picture);
+        let mut wanted: Vec<(String, String)> = Vec::new();
+        let mut shown: std::collections::HashSet<String> = Default::default();
         let finder = self.settings.icons == "finder";
         let icon_opts = fxfm_ui_model::icons::IconOptions {
             home: self.home.clone(),
@@ -1875,7 +2099,33 @@ impl App {
                         )
                     })
                     .flatten();
+                let picture = (local
+                    && !e.up
+                    && !e.entry.is_dir
+                    && fxfm_backend::thumbs::is_image(&e.entry.name)
+                    && e.entry.size <= fxfm_backend::thumbs::MAX_FILE_BYTES)
+                    .then(|| {
+                        let path = join_location(&p.location, &e.entry.name);
+                        let key = crate::thumbview::picture_key(
+                            &path,
+                            e.entry.size,
+                            Some(e.entry.mtime),
+                            px,
+                        );
+                        let img = match pictures.get(&key) {
+                            Some(img) => img.clone(),
+                            None => {
+                                wanted.push((key.clone(), path));
+                                None
+                            }
+                        };
+                        shown.insert(key);
+                        img
+                    })
+                    .flatten();
+                let picture_shown = picture.is_some();
                 let img = match key {
+                    _ if picture.is_some() => picture,
                     Some(key) => match icons.get(&key) {
                         Some(img) => img.clone(),
                         None => {
@@ -1929,11 +2179,13 @@ impl App {
                     bold: marked,
                     cursor: k == p.cursor,
                     has_img: img.is_some(),
+                    picture: picture_shown,
                     img: img.unwrap_or_default(),
                 }
             })
             .collect();
         self.fetch_icons(missing);
+        self.fetch_pictures(i, shown, wanted, px);
         let s = &mut self.sides[i];
         let m = &s.model;
         if m.row_count() != want.len() {
@@ -2080,8 +2332,14 @@ impl App {
                 i32::try_from(k.checked_sub(self.sides[i].top)?).ok()
             })
             .unwrap_or(-1);
+        let grid = self.grid(i);
         PanelInfo {
             active,
+            thumbs: self.sides[i].thumbs,
+            cols: grid.cols as i32,
+            tile_w: grid.tile_w,
+            tile_h: grid.tile_h,
+            picture: grid.picture,
             rename_row,
             drop_lit: lit.is_some(),
             drop_row,
@@ -2089,6 +2347,7 @@ impl App {
             free: free.into(),
             cur: cur.into(),
             tabs: ModelRc::new(VecModel::from(tabs)),
+            folder_tabs: ModelRc::new(VecModel::from(self.tab_strip(i))),
             unsorted: p.sort.by == SortBy::None,
             drives: ModelRc::new(VecModel::from(drives)),
             st_name: name.into(),
@@ -2196,6 +2455,24 @@ fn connect(ui: &MainWindow) {
     ui.on_chmod_act(|w| {
         with(|a| a.chmod_act(&w));
     });
+    ui.on_cmdb_key(|t, c, a, s, m| {
+        let m = crate::keys::SlintMods {
+            control: c,
+            alt: a,
+            shift: s,
+            meta: m,
+        };
+        with(|app| app.cmdb_key(&t, m)).unwrap_or(false)
+    });
+    ui.on_cmdb_edited(|t| {
+        with(|a| a.cmdb_edited(&t));
+    });
+    ui.on_cmdb_pick(|i| {
+        with(|a| a.cmdb_pick(i));
+    });
+    ui.on_cmdb_act(|w| {
+        with(|a| a.cmdb_act(&w));
+    });
     ui.on_ops_pick(|i| {
         with(|a| a.ops_pick(i));
     });
@@ -2213,6 +2490,9 @@ fn connect(ui: &MainWindow) {
     });
     ui.on_player_volume(|v, done| {
         with(|a| a.player_volume(v, done));
+    });
+    ui.on_player_output(|i| {
+        with(|a| a.player_output(i));
     });
     ui.on_command(|id| {
         with(|a| a.command(&id));
@@ -2413,6 +2693,12 @@ fn connect(ui: &MainWindow) {
     ui.on_tab_clicked(|i, t| {
         with(|a| a.tab_clicked(i as usize, t.max(0) as usize));
     });
+    ui.on_folder_tab(|i, t| {
+        with(|a| a.tab_switch(i as usize, t.max(0) as usize));
+    });
+    ui.on_folder_tab_close(|i, t| {
+        with(|a| a.tab_close(i as usize, Some(t.max(0) as usize)));
+    });
     ui.on_drive_clicked(|i, d| {
         with(|a| a.drive_clicked(i as usize, d.max(0) as usize));
     });
@@ -2526,6 +2812,79 @@ fn on_screen(w: &slint::Window, x: f64, y: f64, width: f64, height: f64) -> bool
     ok
 }
 
+/// Height of a window's title bar, which `window_place` leaves out of the size and the
+/// place (macOS); 0 elsewhere, where the place is the outer frame's.
+#[cfg(target_os = "macos")]
+pub(crate) const TITLE_BAR: f32 = 28.0;
+#[cfg(not(target_os = "macos"))]
+pub(crate) const TITLE_BAR: f32 = 0.0;
+
+/// Where a window `w` × `h` at `x`, `y` (as `window_place` reads it) goes to lie inside
+/// `area`; a window larger than the area keeps to its top left.
+pub(crate) fn keep_on(
+    area: &fxfm_ui_model::listing::Rect,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    title: f64,
+) -> (f64, f64) {
+    let x = x.min(area.x + area.w - w).max(area.x);
+    let y = y.min(area.y + area.h - h).max(area.y + title);
+    (x, y)
+}
+
+/// The usable part (without menu bar and Dock) of the screen holding the middle of `w`.
+#[cfg(target_os = "macos")]
+pub(crate) fn work_area(w: &slint::Window) -> Option<fxfm_ui_model::listing::Rect> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    let mtm = MainThreadMarker::new()?;
+    let screens = NSScreen::screens(mtm);
+    let top = screens.iter().next()?.frame().size.height;
+    let (pos, ww, wh) = window_place(w)?;
+    let (cx, cy) = pos.map_or((0.0, 0.0), |(x, y)| (x + ww / 2.0, y + wh / 2.0));
+    // AppKit counts y up from the bottom of the first (menu bar) screen.
+    macro_rules! flip {
+        ($f:expr) => {{
+            let f = $f;
+            fxfm_ui_model::listing::Rect {
+                x: f.origin.x,
+                y: top - (f.origin.y + f.size.height),
+                w: f.size.width,
+                h: f.size.height,
+            }
+        }};
+    }
+    let all: Vec<_> = screens
+        .iter()
+        .map(|s| (flip!(s.frame()), flip!(s.visibleFrame())))
+        .collect();
+    all.iter()
+        .find(|(f, _)| cx >= f.x && cx < f.x + f.w && cy >= f.y && cy < f.y + f.h)
+        .or(all.first())
+        .map(|(_, v)| *v)
+}
+
+/// The screen holding `w`, as winit reports it (the panels of the desktop are not known).
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn work_area(w: &slint::Window) -> Option<fxfm_ui_model::listing::Rect> {
+    use slint::winit_030::WinitWindowAccessor;
+    w.with_winit_window(|ww| {
+        let m = ww.current_monitor()?;
+        let s = m.scale_factor();
+        let p = m.position().to_logical::<f64>(s);
+        let z = m.size().to_logical::<f64>(s);
+        Some(fxfm_ui_model::listing::Rect {
+            x: p.x,
+            y: p.y,
+            w: z.width,
+            h: z.height,
+        })
+    })
+    .flatten()
+}
+
 /// The connected screens, logical pixels, top-left origin as `set_window_place` takes.
 #[cfg(target_os = "macos")]
 fn screen_rects(_w: &slint::Window) -> Vec<fxfm_ui_model::listing::Rect> {
@@ -2581,4 +2940,19 @@ fn is_pdf(name: &str) -> bool {
         && name
             .get(name.len() - 4..)
             .is_some_and(|ext| ext.eq_ignore_ascii_case(".pdf"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn color_takes_hex_and_never_panics() {
+        assert_eq!(
+            super::color("#ff0080"),
+            slint::Color::from_rgb_u8(255, 0, 128)
+        );
+        assert_eq!(super::color("#f08"), slint::Color::from_rgb_u8(255, 0, 136));
+        let black = slint::Color::from_rgb_u8(0, 0, 0);
+        assert_eq!(super::color("#é1234"), black);
+        assert_eq!(super::color("#ab"), black);
+    }
 }

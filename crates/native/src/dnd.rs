@@ -118,10 +118,11 @@ impl App {
             return;
         }
         let p = self.panel_ref(i);
+        let wanted: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
         let picked: Vec<_> = p
             .entries
             .iter()
-            .filter(|e| !e.up && names.contains(&e.entry.name))
+            .filter(|e| !e.up && wanted.contains(e.entry.name.as_str()))
             .collect();
         let dirs: Vec<bool> = picked.iter().map(|e| e.entry.is_dir).collect();
         let op = operation_paths(&p.location, &picked);
@@ -436,9 +437,18 @@ impl App {
         let (x, y) = (x as f32, y as f32);
         // Left of the split is the left panel (its header and footer too).
         let i = if x < lists[1].0 { 0 } else { 1 };
-        let (_, ly, _, lh) = lists[i];
+        let (lx, ly, _, lh) = lists[i];
+        let shown = self.sides_shown(i);
         let row = (y >= ly && y < ly + lh)
-            .then(|| ((y - ly) / self.row_h) as i32)
+            .then(|| {
+                if self.thumbs(i) {
+                    self.grid(i)
+                        .hit(x - lx, y - ly, shown)
+                        .map_or(-1, |k| k as i32)
+                } else {
+                    ((y - ly) / self.row_h) as i32
+                }
+            })
             .and_then(|r| self.row_index(i, r));
         Some((i, row))
     }

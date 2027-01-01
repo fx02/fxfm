@@ -101,6 +101,8 @@ pub struct SearchStart {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub utf16: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub regex: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub not_containing: Option<bool>,
 }
 
@@ -941,6 +943,7 @@ pub struct SearchRequestInput {
     pub case_sensitive: bool,
     pub whole_words: bool,
     pub utf16: bool,
+    pub regex: bool,
     pub not_containing: bool,
 }
 
@@ -955,6 +958,7 @@ impl Default for SearchRequestInput {
             case_sensitive: false,
             whole_words: false,
             utf16: false,
+            regex: false,
             not_containing: false,
         }
     }
@@ -975,6 +979,7 @@ pub fn search_request(i: &SearchRequestInput) -> Option<SearchStart> {
             case_sensitive: Some(i.case_sensitive),
             whole_words: Some(i.whole_words),
             utf16: Some(i.utf16),
+            regex: Some(i.regex),
             not_containing: Some(i.not_containing),
         });
     }
@@ -1633,15 +1638,16 @@ mod tests {
                 case_sensitive: Some(true),
                 whole_words: Some(false),
                 utf16: Some(false),
+                regex: Some(false),
                 not_containing: Some(false),
             })
         );
         let mut o = req("", Folder, Some("/x"), false, "a");
-        (o.whole_words, o.utf16, o.not_containing) = (true, true, true);
+        (o.whole_words, o.utf16, o.regex, o.not_containing) = (true, true, true, true);
         let o = search_request(&o).unwrap();
         assert_eq!(
-            (o.whole_words, o.utf16, o.not_containing),
-            (Some(true), Some(true), Some(true))
+            (o.whole_words, o.utf16, o.regex, o.not_containing),
+            (Some(true), Some(true), Some(true), Some(true))
         );
         assert_eq!(
             search_request(&req("*.md", Folder, None, false, "x"))

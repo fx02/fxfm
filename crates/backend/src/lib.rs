@@ -25,5 +25,6 @@ pub mod search;
 pub mod smb;
 pub mod state;
 pub mod stats;
+pub mod thumbs;
 pub mod translocation;
 pub mod volwatch;

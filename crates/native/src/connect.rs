@@ -613,6 +613,10 @@ impl App {
                                 c.req.password = s;
                             }
                             c.req.save = v.checked;
+                            // A retry after a wrong password shows the tick as just left.
+                            if c.saved.is_some() {
+                                c.saved = Some(v.checked);
+                            }
                         }
                         app.connect_send();
                     },
